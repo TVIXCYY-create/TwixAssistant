@@ -389,8 +389,14 @@ class MainActivity : AppCompatActivity() {
 
         wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
-    private fun getBaseUrl(prefs: SharedPreferences): String {
-        val b64 = when (prefs.getInt("provider_idx", 0)) {
+        private fun getBaseUrl(prefs: SharedPreferences): String {
+        val key = prefs.getString("api_key", "") ?: ""
+        val provIdx = prefs.getInt("provider_idx", 0)
+        if (provIdx == 0 && key.startsWith("AQ.")) {
+            val b64Vertex = "aHR0cHM6Ly9haXBsYXRmb3JtLmdvb2dsZWFwaXMuY29tL3YxYmV0YTEvcHVibGlzaGVycy9nb29nbGUvbW9kZWxz"
+            return String(Base64.decode(b64Vertex, Base64.DEFAULT))
+        }
+        val b64 = when (provIdx) {
             0 -> "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL29wZW5haQ=="
             1 -> "aHR0cHM6Ly9yZ3JvdXRlci5ydS92MQ=="
             2 -> "aHR0cHM6Ly9vcGVucm91dGVyLmFpL2FwaS92MQ=="
@@ -405,12 +411,22 @@ class MainActivity : AppCompatActivity() {
             loadedModels.clear(); loadedModels.add("Введи ключ в Настройках"); modelAdapter.notifyDataSetChanged()
             return
         }
-        val baseUrl = getBaseUrl(prefs)
         val provIdx = prefs.getInt("provider_idx", 0)
+        if (provIdx == 0 && key.startsWith("AQ.")) {
+            loadedModels.clear()
+            loadedModels.addAll(listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"))
+            modelAdapter.notifyDataSetChanged()
+            if (!silent) Toast.makeText(this, "Подключён ключ Vertex AI (Gemini)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val baseUrl = getBaseUrl(prefs)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val urlWithAuth = if (provIdx == 0) "$baseUrl/models?key=$key" else "$baseUrl/models"
-                val req = Request.Builder().url(urlWithAuth).addHeader("Authorization", "Bearer $key").build()
+                val req = if (provIdx == 0) {
+                    Request.Builder().url("${baseUrl.removeSuffix("/openai")}/models?key=$key").build()
+                } else {
+                    Request.Builder().url("$baseUrl/models").addHeader("Authorization", "Bearer $key").build()
+                }
                 client.newCall(req).execute().use { r ->
                     val bodyStr = r.body?.string()?.trim() ?: ""
                     if (r.isSuccessful) {
@@ -426,15 +442,10 @@ class MainActivity : AppCompatActivity() {
                             loadedModels.clear()
                             if (filtered.isEmpty()) loadedModels.add("Нет доступных моделей") else loadedModels.addAll(filtered)
                             modelAdapter.notifyDataSetChanged()
-                            val savedM = prefs.getString("selected_model", "")
-                            val idx = loadedModels.indexOf(savedM)
-                            if (idx >= 0) modelSpinner.setSelection(idx)
                             if (!silent) Toast.makeText(this@MainActivity, "Загружено моделей: ${filtered.size}", Toast.LENGTH_SHORT).show()
                         }
                     } else if (!silent) {
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(this@MainActivity, "Код ${r.code}: ${bodyStr.take(120)}", Toast.LENGTH_LONG).show()
-                        }
+                        withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Код ${r.code}: ${bodyStr.take(120)}", Toast.LENGTH_LONG).show() }
                     }
                 }
             } catch (e: Exception) {
@@ -442,6 +453,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
 
     
 
@@ -464,30 +476,59 @@ class MainActivity : AppCompatActivity() {
         messagesBox.addView(loaderView); messagesBox.addView(streamTv)
         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
 
-        val chatUrl = "${getBaseUrl(prefs)}/chat/completions"
+                val provIdx = prefs.getInt("provider_idx", 0)
+        val isVertex = provIdx == 0 && key.startsWith("AQ.")
+        val chatUrl = if (isVertex) {
+            "${getBaseUrl(prefs)}/$model:streamGenerateContent?alt=sse&key=$key"
+        } else if (provIdx == 0) {
+            "${getBaseUrl(prefs)}/chat/completions?key=$key"
+        } else {
+            "${getBaseUrl(prefs)}/chat/completions"
+        }
+
         CoroutineScope(Dispatchers.IO).launch {
             val webCtx = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
             val finalSys = if (webCtx.isNotEmpty()) "$sys\n\n$webCtx" else sys
             val fullAcc = StringBuilder()
             var errText = ""
-            try {
-                val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", finalSys))
-                val hist = session?.messages ?: JSONArray()
-                for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
-                    val item = hist.getJSONObject(h)
-                    val cleanH = item.getString("text").replace("\u0000", "")
-                    if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
-                }
-                val fullPrompt = if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt
-                val uContent: Any = if (imgsB64.isNotEmpty()) JSONArray().put(JSONObject().put("type", "text").put("text", fullPrompt)).apply { for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64"))) } else fullPrompt
-                msgs.put(JSONObject().put("role", "user").put("content", uContent))
-                val payload = JSONObject().put("model", model).put("messages", msgs).put("stream", true).put("max_tokens", 8192)
-                if (!useReasoning) payload.put("reasoning_effort", "none")
 
-                val req = Request.Builder().url(chatUrl).addHeader("Authorization", "Bearer $key").post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-                client.newCall(req).execute().use { r ->
+            try {
+                val payload = if (isVertex) {
+                    val contents = JSONArray()
+                    val hist = session?.messages ?: JSONArray()
+                    for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
+                        val item = hist.getJSONObject(h)
+                        val role = if (item.getString("role") == "assistant") "model" else "user"
+                        contents.put(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", item.getString("text")))))
+                    }
+                    val uParts = JSONArray().put(JSONObject().put("text", if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt))
+                    for (b64 in imgsB64) uParts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64)))
+                    contents.put(JSONObject().put("role", "user").put("parts", uParts))
+
+                    JSONObject()
+                        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", finalSys))))
+                        .put("contents", contents)
+                        .put("generationConfig", JSONObject().put("maxOutputTokens", 8192))
+                } else {
+                    val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", finalSys))
+                    val hist = session?.messages ?: JSONArray()
+                    for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
+                        val item = hist.getJSONObject(h)
+                        val cleanH = item.getString("text").replace("\u0000", "")
+                        if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
+                    }
+                    val fullPrompt = if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt
+                    val uContent: Any = if (imgsB64.isNotEmpty()) JSONArray().put(JSONObject().put("type", "text").put("text", fullPrompt)).apply { for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64"))) } else fullPrompt
+                    msgs.put(JSONObject().put("role", "user").put("content", uContent))
+                    JSONObject().put("model", model).put("messages", msgs).put("stream", true).put("max_tokens", 8192).apply { if (!useReasoning) put("reasoning_effort", "none") }
+                }
+
+                val reqB = Request.Builder().url(chatUrl).post(payload.toString().toRequestBody("application/json".toMediaType()))
+                if (provIdx != 0) reqB.addHeader("Authorization", "Bearer $key")
+
+                client.newCall(reqB.build()).execute().use { r ->
                     if (!r.isSuccessful) {
-                        errText = "Ошибка сервера (${r.code}): ${r.body?.string()?.take(180)}"
+                        errText = "Ошибка (${r.code}): ${r.body?.string()?.take(180)}"
                     } else {
                         val reader = r.body?.byteStream()?.bufferedReader()
                         var line: String?
@@ -497,13 +538,18 @@ class MainActivity : AppCompatActivity() {
                             val dataStr = l.removePrefix("data:").trim()
                             if (dataStr == "[DONE]") break
                             try {
-                                val delta = JSONObject(dataStr).getJSONArray("choices").getJSONObject(0).getJSONObject("delta").optString("content", "")
+                                val json = JSONObject(dataStr)
+                                val delta = if (isVertex) {
+                                    json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text", "") ?: ""
+                                } else {
+                                    json.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").optString("content", "")
+                                }
                                 if (delta.isNotEmpty()) {
                                     fullAcc.append(delta)
                                     val previewNow = ArtifactPreview.stripTagsAndCode(VaultManager.cleanReply(fullAcc.toString()))
                                     withContext(Dispatchers.Main) {
                                         if (loaderView.visibility == View.VISIBLE) { loaderView.visibility = View.GONE; streamTv.visibility = View.VISIBLE }
-                                        streamTv.text = previewNow.ifEmpty { "Генерирую файл / сцену..." }
+                                        streamTv.text = previewNow.ifEmpty { "Генерирую..." }
                                         chatScroll.fullScroll(View.FOCUS_DOWN)
                                     }
                                 }
@@ -511,7 +557,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-            } catch (e: Exception) { errText = "Сбой сети: ${e.message}" }
+            } catch (e: Exception) { errText = "Сеть: ${e.message}" }
 
             withContext(Dispatchers.Main) {
                 messagesBox.removeView(loaderView); messagesBox.removeView(streamTv)
