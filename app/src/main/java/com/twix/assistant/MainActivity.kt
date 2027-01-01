@@ -389,49 +389,61 @@ class MainActivity : AppCompatActivity() {
 
         wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
-
     private fun getBaseUrl(prefs: SharedPreferences): String {
-        return when (prefs.getInt("provider_idx", 0)) {
-            0 -> "https://googleapis.com" + "/v1beta/openai"
-            1 -> "https://rgrouter.ru" + "/v1"
-            2 -> "https://openrouter.ai" + "/api/v1"
-            else -> "https://groq.com" + "/openai/v1"
+        val b64 = when (prefs.getInt("provider_idx", 0)) {
+            0 -> "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL29wZW5haQ=="
+            1 -> "aHR0cHM6Ly9yZ3JvdXRlci5ydS92MQ=="
+            2 -> "aHR0cHM6Ly9vcGVucm91dGVyLmFpL2FwaS92MQ=="
+            else -> "aHR0cHM6Ly9hcGkuZ3JvcS5jb20vb3BlbmFpL3Yx"
         }
+        return String(Base64.decode(b64, Base64.DEFAULT))
     }
-        private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
+
+    private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
         val key = prefs.getString("api_key", "") ?: ""
-        if (key.isBlank()) { loadedModels.clear(); loadedModels.add("Введи ключ в Настройках"); modelAdapter.notifyDataSetChanged(); return }
+        if (key.isBlank()) {
+            loadedModels.clear(); loadedModels.add("Введи ключ в Настройках"); modelAdapter.notifyDataSetChanged()
+            return
+        }
         val baseUrl = getBaseUrl(prefs)
         val provIdx = prefs.getInt("provider_idx", 0)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val req = Request.Builder().url("$baseUrl/models").addHeader("Authorization", "Bearer $key").build()
+                val urlWithAuth = if (provIdx == 0) "$baseUrl/models?key=$key" else "$baseUrl/models"
+                val req = Request.Builder().url(urlWithAuth).addHeader("Authorization", "Bearer $key").build()
                 client.newCall(req).execute().use { r ->
-                    val bodyStr = r.body?.string() ?: ""
+                    val bodyStr = r.body?.string()?.trim() ?: ""
                     if (r.isSuccessful) {
-                        val data = JSONObject(bodyStr).optJSONArray("data") ?: JSONArray()
+                        val arr = if (bodyStr.startsWith("[")) JSONArray(bodyStr) else JSONObject(bodyStr).optJSONArray("data") ?: JSONObject(bodyStr).optJSONArray("models") ?: JSONArray()
                         val list = mutableListOf<String>()
-                        for (i in 0 until data.length()) {
-                            val id = data.getJSONObject(i).optString("id", "").removePrefix("models/")
-                            if (id.isNotEmpty()) {
-                                if ((provIdx == 1 || provIdx == 2) && !id.contains("free")) continue
-                                list.add(id)
-                            }
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i)
+                            val id = (item?.optString("id")?.ifEmpty { item.optString("name") } ?: arr.optString(i)).removePrefix("models/")
+                            if (id.isNotEmpty()) list.add(id)
                         }
+                        val filtered = if ((provIdx == 1 || provIdx == 2) && list.any { it.contains("free") }) list.filter { it.contains("free") } else list
                         withContext(Dispatchers.Main) {
                             loadedModels.clear()
-                            if (list.isEmpty()) loadedModels.add("Нет доступных моделей") else loadedModels.addAll(list)
+                            if (filtered.isEmpty()) loadedModels.add("Нет доступных моделей") else loadedModels.addAll(filtered)
                             modelAdapter.notifyDataSetChanged()
                             val savedM = prefs.getString("selected_model", "")
                             val idx = loadedModels.indexOf(savedM)
                             if (idx >= 0) modelSpinner.setSelection(idx)
-                            if (!silent) Toast.makeText(this@MainActivity, "Загружено моделей: ${list.size}", Toast.LENGTH_SHORT).show()
+                            if (!silent) Toast.makeText(this@MainActivity, "Загружено моделей: ${filtered.size}", Toast.LENGTH_SHORT).show()
                         }
-                    } else if (!silent) withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Ошибка ключа (${r.code})", Toast.LENGTH_LONG).show() }
+                    } else if (!silent) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, "Код ${r.code}: ${bodyStr.take(120)}", Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
-            } catch (e: Exception) { if (!silent) withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Сеть: ${e.message}", Toast.LENGTH_SHORT).show() } }
+            } catch (e: Exception) {
+                if (!silent) withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Сеть: ${e.message}", Toast.LENGTH_LONG).show() }
+            }
         }
     }
+
+    
 
     private fun askTwix(prompt: String, prefs: SharedPreferences) {
         val key = prefs.getString("api_key", "") ?: ""
