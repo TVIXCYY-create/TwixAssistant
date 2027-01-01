@@ -34,12 +34,7 @@ object VaultManager {
         return sb.toString()
     }
 
-    fun saveSmartCard(
-        ctx: Context,
-        uriStr: String,
-        content: String,
-        imagePaths: List<String> = emptyList()
-    ): String {
+    fun saveSmartCard(ctx: Context, uriStr: String, content: String, imagePaths: List<String> = emptyList()): String {
         ensureFolders(ctx, uriStr)
         val root = DocumentFile.fromTreeUri(ctx, Uri.parse(uriStr)) ?: return "Ошибка папки"
         val meta = Regex("\\[SAVE:\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^\\]]+)\\]").find(content)
@@ -118,6 +113,6 @@ object VaultManager {
            если основной задачей не является решение какой либо проблемы, ты должен развивать разговор дальше , развивая тему или начиная новые. ты должен вносить чтото новое в диалог
             правила ВСЕХ чатов:
             1. ТЫ НИКОГДА не врешь, не недоговариваешь , не представляешь непроверенную или неверную информацию. вся информация должна быть проверена по реальным источникам
-            2. ТЫ НИКОГДА не подлизываешься к хозяйке , не поддакиваешь ей. ты должен иметь свою точку зрения и характер в любом вопросе 
+            2. ТЫ НИКОГДА не подлизываешься к хозяйке , не поддакиешь ей. ты должен иметь свою точку зрения и характер в любом вопросе 
     """.trimIndent()
 }
