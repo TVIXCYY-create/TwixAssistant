@@ -309,7 +309,7 @@ class MainActivity : AppCompatActivity() {
         if (text.isNotEmpty()) bubble.addView(TextView(this).apply { this.text = text; setTextColor(Color.WHITE); textSize = 15f })
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END; setPadding(0, 6, 4, 0) }
-        fun act(lbl: String, fn: () -> Unit) = TextView(this).apply { text = lbl; textSize = 11f; setTextColor(colMuted); setPadding(18, 4, 4, 4); setOnClickListener { fn() } }
+        fun act(lbl: String, fn: () -> Unit) = TextView(this).apply { this.text = lbl; textSize = 11f; setTextColor(colMuted); setPadding(18, 4, 4, 4); setOnClickListener { fn() } }
         actions.addView(act("Изменить") {
             val ed = EditText(this).apply { setText(text) }
             AlertDialog.Builder(this).setTitle("Изменить сообщение").setView(ed).setPositiveButton("Отправить заново") { _, _ ->
