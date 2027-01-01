@@ -251,7 +251,7 @@ class MainActivity : AppCompatActivity() {
         wrap.addView(tv); wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
-    private fun askTwix(prompt: String, prefs: SharedPreferences) {
+        private fun askTwix(prompt: String, prefs: SharedPreferences) {
         val key = prefs.getString("api_key", "") ?: ""; val url = String(Base64.decode("aHR0cHM6Ly9yZ3JvdXRlci5ydS92MS9jaGF0L2NvbXBsZXRpb25z", Base64.DEFAULT))
         val session = ChatStore.getChats(this).find { it.id == currentChatId }
         val proj = if (session?.projectId != null) ChatStore.getProjects(this).find { it.id == session.projectId } else null
@@ -261,11 +261,13 @@ class MainActivity : AppCompatActivity() {
         val imgsB64 = pendingImagesB64.toList(); val imgsPaths = pendingImagePaths.toList(); val filesTxt = pendingFileTexts.joinToString("\n\n"); val docsSnapshot = pendingDocs.toList()
         clearAttachment()
         CoroutineScope(Dispatchers.IO).launch {
+            val webContext = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
+            val finalSys = if (webContext.isNotEmpty()) "$sys\n\n$webContext" else sys
             var ans: String? = null
             for (i in models.indices) {
                 val m = models[(start + i) % models.size]
                 try {
-                    val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", sys))
+                    val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", finalSys))
                     val hist = session?.messages ?: JSONArray()
                     for (h in (hist.length() - 10).coerceAtLeast(0) until hist.length() - 1) msgs.put(JSONObject().put("role", hist.getJSONObject(h).getString("role")).put("content", hist.getJSONObject(h).getString("text")))
                     val fullPrompt = if (filesTxt.isNotEmpty()) prompt + "\n\n" + filesTxt else prompt
@@ -286,6 +288,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
 
     private fun buildObs() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; background = roundBox(bgSurface, 28f); setPadding(16, 16, 16, 16)
