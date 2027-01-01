@@ -164,14 +164,16 @@ class OverlayService : Service() {
         }, waitMs)
     }
 
-        private fun sendVoiceQuery(prompt: String) {
+            private fun sendVoiceQuery(prompt: String) {
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
-        val key = prefs.getString("api_key", "") ?: ""
-        if (key.isBlank()) {
+        val rgKey = (prefs.getString("api_key_rg", "") ?: "").ifEmpty { prefs.getString("api_key", "") ?: "" }.trim()
+        val aqKey = (prefs.getString("api_key_gemini", "") ?: "").trim()
+
+        if (rgKey.isBlank() && aqKey.isBlank()) {
             speakText("Сначала впиши ключ API в настройках.")
             return
         }
-        val url = String(Base64.decode("aHR0cHM6Ly9yZ3JvdXRlci5ydS92MS9jaGF0L2NvbXBsZXRpb25z", Base64.DEFAULT))
+
         val sys = VaultManager.systemPrompt + "\nОтвечай коротко и по делу, так как ответ будет зачитан голосом.\nПАМЯТЬ:\n" + VaultManager.readMemoryCompact(this)
         val start = prefs.getInt("model_index", 0)
 
@@ -179,25 +181,54 @@ class OverlayService : Service() {
             val webContext = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
             val finalSys = if (webContext.isNotEmpty()) "$sys\n\n$webContext" else sys
             var ans: String? = null
-            for (i in models.indices) {
-                val m = models[(start + i) % models.size]
+
+            if (rgKey.startsWith("rgk-")) {
+                val url = "https://rgrouter.ru"
+                for (i in models.indices) {
+                    val m = models[(start + i) % models.size]
+                    try {
+                        val msgs = JSONArray()
+                            .put(JSONObject().put("role", "system").put("content", finalSys))
+                            .put(JSONObject().put("role", "user").put("content", prompt))
+                        val req = Request.Builder()
+                            .url(url)
+                            .addHeader("Authorization", "Bearer $rgKey")
+                            .post(JSONObject().put("model", m).put("messages", msgs).toString().toRequestBody("application/json".toMediaType()))
+                            .build()
+                        client.newCall(req).execute().use { r ->
+                            if (r.isSuccessful) {
+                                ans = JSONObject(r.body?.string() ?: "").getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                            }
+                        }
+                        if (ans != null) break
+                    } catch (_: Exception) {}
+                }
+            }
+
+            if (ans == null && aqKey.startsWith("AQ.")) {
                 try {
-                    val msgs = JSONArray()
-                        .put(JSONObject().put("role", "system").put("content", finalSys))
-                        .put(JSONObject().put("role", "user").put("content", prompt))
+                    val vertexUrl = "https://googleapis.com"
+                    val contents = JSONArray().put(
+                        JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                    )
+                    val payload = JSONObject()
+                        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", finalSys))))
+                        .put("contents", contents)
                     val req = Request.Builder()
-                        .url(url)
-                        .addHeader("Authorization", "Bearer " + key)
-                        .post(JSONObject().put("model", m).put("messages", msgs).toString().toRequestBody("application/json".toMediaType()))
+                        .url(vertexUrl)
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
                         .build()
                     client.newCall(req).execute().use { r ->
                         if (r.isSuccessful) {
-                            ans = JSONObject(r.body?.string() ?: "").getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                            ans = JSONObject(r.body?.string() ?: "")
+                                .optJSONArray("candidates")?.optJSONObject(0)
+                                ?.optJSONObject("content")?.optJSONArray("parts")
+                                ?.optJSONObject(0)?.optString("text", null)
                         }
                     }
-                    if (ans != null) break
                 } catch (_: Exception) {}
             }
+
             withContext(Dispatchers.Main) {
                 if (ans != null) {
                     VaultManager.autoUpsertNode(this@OverlayService, ans!!)
@@ -210,6 +241,7 @@ class OverlayService : Service() {
             }
         }
     }
+
 
     private fun createFloatingPortal() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
