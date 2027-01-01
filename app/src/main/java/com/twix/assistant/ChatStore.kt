@@ -14,7 +14,7 @@ object ChatStore {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("twix_chats_db", Context.MODE_PRIVATE)
 
     fun getProjects(ctx: Context): MutableList<Project> {
-        val raw = prefs(ctx).getString("projects", "") ?: ""
+        val raw = prefs(ctx).getString("projects", "[]") ?: "[]"
         val arr = JSONArray(raw)
         val list = mutableListOf<Project>()
         for (i in 0 until arr.length()) {
@@ -83,7 +83,7 @@ object ChatStore {
     }
 
     fun getChats(ctx: Context): MutableList<ChatSession> {
-        val raw = prefs(ctx).getString("chats", "") ?: ""
+        val raw = prefs(ctx).getString("chats", "[]") ?: "[]"
         val arr = JSONArray(raw)
         val list = mutableListOf<ChatSession>()
         for (i in 0 until arr.length()) {
