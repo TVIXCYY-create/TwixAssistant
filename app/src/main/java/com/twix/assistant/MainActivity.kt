@@ -11,7 +11,6 @@ import android.view.*
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -19,8 +18,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.*
 import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
@@ -31,17 +28,11 @@ class MainActivity : AppCompatActivity() {
         "rg-google-gemma-4-31b-it-free",
         "rg-openrouter-free"
     )
+    private val bgDark = Color.parseColor("#0A0C0E"); private val cardDark = Color.parseColor("#11151A")
+    private val neonGreen = Color.parseColor("#4ADE80"); private val skyBlue = Color.parseColor("#38BDF8")
 
-    private val bgDark = Color.parseColor("#0A0C0E")
-    private val cardDark = Color.parseColor("#11151A")
-    private val neonGreen = Color.parseColor("#4ADE80")
-    private val skyBlue = Color.parseColor("#38BDF8")
-
-    private lateinit var chatLog: TextView
-    private lateinit var chatScroll: ScrollView
-    private lateinit var obsList: TextView
+    private lateinit var chatLog: TextView; private lateinit var chatScroll: ScrollView; private lateinit var obsList: TextView
     private var lastReply = ""
-
     private val client = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
 
     private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -55,7 +46,6 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
-
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bgDark); setPadding(28, 36, 28, 20) }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val logo = TextView(this).apply {
@@ -97,29 +87,29 @@ class MainActivity : AppCompatActivity() {
     private fun buildChat(prefs: android.content.SharedPreferences) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         chatScroll = ScrollView(this@MainActivity).apply {
-            background = box(cardDark, skyBlue); setPadding(20, 20, 20, 20)
-            layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
+            background = box(cardDark, skyBlue); setPadding(20, 20, 20, 20); layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
         }
         chatLog = TextView(this@MainActivity).apply {
-            text = ">> ПОРТАЛ ОТКРЫТ.\n\n"; setTextColor(Color.WHITE); typeface = Typeface.MONOSPACE; textSize = 13f
+            text = ">> ПОРТАЛ ОТКРЫТ. ПАМЯТЬ OBSIDIAN ПОДКЛЮЧЕНА.\n\n"; setTextColor(Color.WHITE); typeface = Typeface.MONOSPACE; textSize = 13f
         }
         chatScroll.addView(chatLog); addView(chatScroll)
 
         addView(Button(this@MainActivity).apply {
-            text = "+ СОГЛАСОВАТЬ И В OBSIDIAN"; typeface = Typeface.MONOSPACE; textSize = 12f; setTextColor(neonGreen)
+            text = "+ СОГЛАСОВАТЬ И ЗАПИСАТЬ В ГРАФ OBSIDIAN"; typeface = Typeface.MONOSPACE; textSize = 12f; setTextColor(neonGreen)
             background = box(bgDark, neonGreen)
             setOnClickListener {
                 val u = prefs.getString("obsidian_uri", null)
-                if (u != null && lastReply.isNotBlank()) saveObsidian(u, lastReply)
-                else Toast.makeText(this@MainActivity, "Проверь чат и папку Obsidian", Toast.LENGTH_SHORT).show()
+                if (u != null && lastReply.isNotBlank()) {
+                    Toast.makeText(this@MainActivity, VaultManager.saveSmartCard(this@MainActivity, u, lastReply), Toast.LENGTH_LONG).show()
+                    refreshObsidian()
+                } else Toast.makeText(this@MainActivity, "Проверь чат и папку Obsidian", Toast.LENGTH_SHORT).show()
             }
         })
 
         val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
         val input = EditText(this@MainActivity).apply {
             hint = "Напиши Твиксу..."; setHintTextColor(Color.GRAY); setTextColor(Color.WHITE); typeface = Typeface.MONOSPACE
-            background = box(cardDark, Color.WHITE); setPadding(18, 18, 18, 18)
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            background = box(cardDark, Color.WHITE); setPadding(18, 18, 18, 18); layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
         val send = Button(this@MainActivity).apply {
             text = "▶"; setTextColor(bgDark); background = box(neonGreen, neonGreen)
@@ -133,12 +123,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildObs() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; background = box(cardDark, neonGreen); setPadding(20, 20, 20, 20)
-        addView(Button(this@MainActivity).apply {
-            text = "[ ВЫБРАТЬ ПАПКУ OBSIDIAN ]"; typeface = Typeface.MONOSPACE; setTextColor(bgDark); background = box(neonGreen, neonGreen)
+        val btnRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        btnRow.addView(Button(this@MainActivity).apply {
+            text = "[ ПАПКА VAULT ]"; typeface = Typeface.MONOSPACE; textSize = 11f; setTextColor(bgDark); background = box(neonGreen, neonGreen)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, 8, 0) }
             setOnClickListener { pickFolder.launch(null) }
         })
+        btnRow.addView(Button(this@MainActivity).apply {
+            text = "[ ОТКРЫТЬ В OBSIDIAN ]"; typeface = Typeface.MONOSPACE; textSize = 11f; setTextColor(bgDark); background = box(skyBlue, skyBlue)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            setOnClickListener {
+                val launch = packageManager.getLaunchIntentForPackage("md.obsidian")
+                if (launch != null) startActivity(launch)
+                else Toast.makeText(this@MainActivity, "Установи Obsidian из Google Play", Toast.LENGTH_SHORT).show()
+            }
+        })
+        addView(btnRow)
         obsList = TextView(this@MainActivity).apply {
-            text = "Выбери папку Vault выше."; setTextColor(Color.WHITE); typeface = Typeface.MONOSPACE; textSize = 12f
+            text = "Выбери папку Vault выше."; setTextColor(Color.WHITE); typeface = Typeface.MONOSPACE; textSize = 12f; setPadding(0, 16, 0, 0)
         }
         addView(ScrollView(this@MainActivity).apply { addView(obsList) })
     }
@@ -166,7 +168,8 @@ class MainActivity : AppCompatActivity() {
     private fun askTwix(prompt: String, prefs: android.content.SharedPreferences) {
         val key = prefs.getString("api_key", "") ?: ""
         val url = String(Base64.decode("aHR0cHM6Ly9yZ3JvdXRlci5ydS92MS9jaGF0L2NvbXBsZXRpb25z", Base64.DEFAULT))
-        val sys = "Ты Твикс — напарник по дизайну и Godot. Разбирай дизайн: 1. ЧТО ХОРОШО 2. ЧТО ПЛОХО 3. ГДЕ ПРИМЕНИТЬ. В конце спроси про запись в Obsidian."
+        val memory = VaultManager.readMemory(this, prefs.getString("obsidian_uri", null))
+        val sys = "Ты Твикс — напарник по дизайну и Godot. Память о пользователе:\n$memory\nРазбирай дизайн: 1. ЧТО ХОРОШО 2. ЧТО ПЛОХО 3. ГДЕ ПРИМЕНИТЬ. В конце добавь строку: [SAVE: Папка | Имя_файла | [[Связь1]] #тег] (Папка: 01_Обо_мне, 02_Библиотека_дизайна, 03_Моя_игра_Godot, 04_Входящие_файлы)."
         val start = prefs.getInt("model_index", 0)
 
         CoroutineScope(Dispatchers.IO).launch {
@@ -197,24 +200,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveObsidian(uriStr: String, content: String) {
-        val root = DocumentFile.fromTreeUri(this, Uri.parse(uriStr)) ?: return
-        val dir = root.findFile("Twix_Design_Memory") ?: root.createDirectory("Twix_Design_Memory")
-        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.getDefault()).format(Date())
-        val file = dir?.createFile("text/markdown", "Design_$stamp.md") ?: return
-        contentResolver.openOutputStream(file.uri)?.use { it.write("# Разбор дизайна ($stamp)\n\n$content\n\n#twix #design".toByteArray()) }
-        Toast.makeText(this, "Записано: Design_$stamp.md", Toast.LENGTH_LONG).show()
-        refreshObsidian()
-    }
-
     private fun refreshObsidian() {
         val u = getSharedPreferences("twix_prefs", MODE_PRIVATE).getString("obsidian_uri", null) ?: return
-        val dir = DocumentFile.fromTreeUri(this, Uri.parse(u))?.findFile("Twix_Design_Memory")
-        if (dir == null) { obsList.text = "Папка Twix_Design_Memory пуста."; return }
-        obsList.text = dir.listFiles().sortedByDescending { it.lastModified() }.joinToString("\n\n") { f ->
-            val p = try { contentResolver.openInputStream(f.uri)?.bufferedReader()?.use { it.readText().take(160) } ?: "" } catch (_: Exception) { "" }
-            "▣ ${f.name}\n   ${p.replace("\n", " ")}..."
-        }
+        obsList.text = VaultManager.getTreeSummary(this, u)
     }
 
     private fun box(fill: Int, border: Int) = GradientDrawable().apply {
