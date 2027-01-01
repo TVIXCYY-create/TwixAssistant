@@ -398,63 +398,164 @@ class MainActivity : AppCompatActivity() {
             else -> "https://groq.com" + "/openai/v1"
         }
     }
-    private val exportFileLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
-        val block = pendingExportBlock
-        if (uri != null && block != null) {
+        private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
+        val key = prefs.getString("api_key", "") ?: ""
+        if (key.isBlank()) { loadedModels.clear(); loadedModels.add("Введи ключ в Настройках"); modelAdapter.notifyDataSetChanged(); return }
+        val baseUrl = getBaseUrl(prefs)
+        val provIdx = prefs.getInt("provider_idx", 0)
+        CoroutineScope(Dispatchers.IO).launch {
             try {
-                contentResolver.openOutputStream(uri)?.use { it.write(block.code.toByteArray()) }
-                Toast.makeText(this, "Файл сохранён", Toast.LENGTH_SHORT).show()
-            } catch (_: Exception) {
-                Toast.makeText(this, "Не удалось сохранить файл", Toast.LENGTH_SHORT).show()
-            }
-        }
-        pendingExportBlock = null
-    }
-    private val pickAttachments = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
-            if (activeProjectForFile != null) {
-                for (uri in uris) {
-                    val name = getFileName(uri)
-                    val txt = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
-                    ChatStore.addFileToProject(this, activeProjectForFile!!, name, txt)
-                }
-                Toast.makeText(this, "Добавлено в проект: ${uris.size}", Toast.LENGTH_SHORT).show()
-                refreshDrawer()
-                activeProjectForFile = null
-            } else {
-                clearAttachment()
-                val imgDir = File(filesDir, "chat_images").apply { if (!exists()) mkdirs() }
-                for (uri in uris) {
-                    val mime = contentResolver.getType(uri) ?: ""
-                    val name = getFileName(uri)
-                    pendingAttachNames.add(name)
-                    if (mime.startsWith("image/")) {
-                        contentResolver.openInputStream(uri)?.use { s ->
-                            val bmp = BitmapFactory.decodeStream(s)
-                            if (bmp != null) {
-                                val origOut = ByteArrayOutputStream()
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 90, origOut)
-                                val f = File(imgDir, UUID.randomUUID().toString() + ".jpg").apply { writeBytes(origOut.toByteArray()) }
-                                pendingImagePaths.add(f.absolutePath)
-
-                                val maxSide = 1024f
-                                val scale = minOf(maxSide / bmp.width, maxSide / bmp.height, 1f)
-                                val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
-                                val apiOut = ByteArrayOutputStream()
-                                scaled.compress(Bitmap.CompressFormat.JPEG, 75, apiOut)
-                                pendingImagesB64.add(Base64.encodeToString(apiOut.toByteArray(), Base64.NO_WRAP))
+                val req = Request.Builder().url("$baseUrl/models").addHeader("Authorization", "Bearer $key").build()
+                client.newCall(req).execute().use { r ->
+                    val bodyStr = r.body?.string() ?: ""
+                    if (r.isSuccessful) {
+                        val data = JSONObject(bodyStr).optJSONArray("data") ?: JSONArray()
+                        val list = mutableListOf<String>()
+                        for (i in 0 until data.length()) {
+                            val id = data.getJSONObject(i).optString("id", "").removePrefix("models/")
+                            if (id.isNotEmpty()) {
+                                if ((provIdx == 1 || provIdx == 2) && !id.contains("free")) continue
+                                list.add(id)
                             }
                         }
+                        withContext(Dispatchers.Main) {
+                            loadedModels.clear()
+                            if (list.isEmpty()) loadedModels.add("Нет доступных моделей") else loadedModels.addAll(list)
+                            modelAdapter.notifyDataSetChanged()
+                            val savedM = prefs.getString("selected_model", "")
+                            val idx = loadedModels.indexOf(savedM)
+                            if (idx >= 0) modelSpinner.setSelection(idx)
+                            if (!silent) Toast.makeText(this@MainActivity, "Загружено моделей: ${list.size}", Toast.LENGTH_SHORT).show()
+                        }
+                    } else if (!silent) withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Ошибка ключа (${r.code})", Toast.LENGTH_LONG).show() }
+                }
+            } catch (e: Exception) { if (!silent) withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Сеть: ${e.message}", Toast.LENGTH_SHORT).show() } }
+        }
+    }
+
+    private fun askTwix(prompt: String, prefs: SharedPreferences) {
+        val key = prefs.getString("api_key", "") ?: ""
+        if (key.isBlank()) { Toast.makeText(this, "Введи API-ключ в Настройках", Toast.LENGTH_SHORT).show(); return }
+        val model = prefs.getString("selected_model", "") ?: loadedModels.firstOrNull() ?: ""
+        if (model.isBlank() || model.startsWith("Введи") || model.startsWith("Нет")) { Toast.makeText(this, "Нет активной модели по ключу", Toast.LENGTH_SHORT).show(); return }
+
+        val session = ChatStore.getChats(this).find { it.id == currentChatId }
+        val proj = if (session?.projectId != null) ChatStore.getProjects(this).find { it.id == session.projectId } else null
+        val pBlock = if (proj != null) "\nПРОЕКТ (${proj.name}):\n${proj.rules}\n" + proj.files.joinToString("\n") { "=== ${it.name} ===\n${it.content}" } + ChatStore.getProjectSharedHistory(this, proj.id, currentChatId) else ""
+        val sys = VaultManager.systemPrompt + "\n" + VaultManager.readMemoryCompact(this) + pBlock
+
+        val imgsB64 = pendingImagesB64.toList(); val imgsPaths = pendingImagePaths.toList(); val filesTxt = pendingFileTexts.joinToString("\n\n"); val docsSnapshot = pendingDocs.toList()
+        clearAttachment()
+
+        val loaderView = PulseLoaderView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 84) }
+        val streamTv = TextView(this).apply { setTextColor(colFrozen); textSize = 15f; setLineSpacing(6f, 1f); setPadding(0, 10, 24, 14); visibility = View.GONE }
+        messagesBox.addView(loaderView); messagesBox.addView(streamTv)
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+
+        val chatUrl = "${getBaseUrl(prefs)}/chat/completions"
+        CoroutineScope(Dispatchers.IO).launch {
+            val webCtx = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
+            val finalSys = if (webCtx.isNotEmpty()) "$sys\n\n$webCtx" else sys
+            val fullAcc = StringBuilder()
+            var errText = ""
+            try {
+                val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", finalSys))
+                val hist = session?.messages ?: JSONArray()
+                for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
+                    val item = hist.getJSONObject(h)
+                    val cleanH = item.getString("text").replace("\u0000", "")
+                    if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
+                }
+                val fullPrompt = if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt
+                val uContent: Any = if (imgsB64.isNotEmpty()) JSONArray().put(JSONObject().put("type", "text").put("text", fullPrompt)).apply { for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64"))) } else fullPrompt
+                msgs.put(JSONObject().put("role", "user").put("content", uContent))
+                val payload = JSONObject().put("model", model).put("messages", msgs).put("stream", true).put("max_tokens", 8192)
+                if (!useReasoning) payload.put("reasoning_effort", "none")
+
+                val req = Request.Builder().url(chatUrl).addHeader("Authorization", "Bearer $key").post(payload.toString().toRequestBody("application/json".toMediaType())).build()
+                client.newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) {
+                        errText = "Ошибка сервера (${r.code}): ${r.body?.string()?.take(180)}"
                     } else {
-                        val txt = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(12000) } ?: ""
-                        pendingFileTexts.add("Файл ($name):\n$txt")
-                        pendingDocs.add(VaultManager.AttachedDoc(name, txt))
+                        val reader = r.body?.byteStream()?.bufferedReader()
+                        var line: String?
+                        while (reader?.readLine().also { line = it } != null) {
+                            val l = line!!.trim()
+                            if (!l.startsWith("data:")) continue
+                            val dataStr = l.removePrefix("data:").trim()
+                            if (dataStr == "[DONE]") break
+                            try {
+                                val delta = JSONObject(dataStr).getJSONArray("choices").getJSONObject(0).getJSONObject("delta").optString("content", "")
+                                if (delta.isNotEmpty()) {
+                                    fullAcc.append(delta)
+                                    val previewNow = ArtifactPreview.stripTagsAndCode(VaultManager.cleanReply(fullAcc.toString()))
+                                    withContext(Dispatchers.Main) {
+                                        if (loaderView.visibility == View.VISIBLE) { loaderView.visibility = View.GONE; streamTv.visibility = View.VISIBLE }
+                                        streamTv.text = previewNow.ifEmpty { "Генерирую файл / сцену..." }
+                                        chatScroll.fullScroll(View.FOCUS_DOWN)
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                        }
                     }
                 }
-                if (pendingAttachNames.isNotEmpty()) {
-                     attachBadge.text = "📎 (${pendingAttachNames.size}): ${pendingAttachNames.joinToString(", ")}  ✕"
-                     attachBadge.visibility = View.VISIBLE
+            } catch (e: Exception) { errText = "Сбой сети: ${e.message}" }
+
+            withContext(Dispatchers.Main) {
+                messagesBox.removeView(loaderView); messagesBox.removeView(streamTv)
+                val finalAns = fullAcc.toString()
+                if (finalAns.isNotEmpty()) {
+                    ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", finalAns)
+                    loadChat(currentChatId, prefs)
+                    val saved = VaultManager.autoUpsertNode(this@MainActivity, finalAns, imgsPaths, docsSnapshot)
+                    if (saved != null) Toast.makeText(this@MainActivity, saved, Toast.LENGTH_SHORT).show()
+                } else {
+                    ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", errText.ifEmpty { "Пустой ответ от модели." })
+                    loadChat(currentChatId, prefs)
                 }
             }
         }
     }
+
+    private fun buildObs() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(12, 12, 12, 12)
+        graphView = GraphView(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(-1, -1) }
+        addView(graphView)
+    }
+
+    private fun buildSet(prefs: SharedPreferences) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(24, 24, 24, 24)
+        addView(TextView(this@MainActivity).apply { text = "Провайдер ИИ"; setTextColor(colMuted); textSize = 12f; setPadding(0, 0, 0, 8) })
+        val provSpin = Spinner(this@MainActivity).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, providers)
+            setSelection(prefs.getInt("provider_idx", 0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { (v as? TextView)?.setTextColor(colFrozen); prefs.edit().putInt("provider_idx", pos).apply() }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+        addView(provSpin)
+        val keyEd = EditText(this@MainActivity).apply { hint = "Вставь API-ключ"; setHintTextColor(colMuted); setTextColor(Color.WHITE); background = glassBox(colBg, colIndigo, 18f); setPadding(22, 18, 22, 18); setText(prefs.getString("api_key", "")); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 14, 0, 0) } }
+        addView(keyEd)
+        addView(TextView(this@MainActivity).apply {
+            text = "Сохранить ключ и загрузить модели"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setTextColor(colBg)
+            background = glassBox(colFrozen, colFrozen, 18f); setPadding(0, 18, 0, 18); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 16, 0, 16) }
+            setOnClickListener { prefs.edit().putString("api_key", keyEd.text.toString().trim()).apply(); fetchModelsFromApi(prefs, silent = false) }
+        })
+        addView(TextView(this@MainActivity).apply {
+            text = "Запустить портал поверх окон"; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = glassBox(colSapphire, colCyan, 18f); setPadding(0, 18, 0, 18)
+            setOnClickListener {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+                else launchPortalSafely()
+            }
+        })
+    }
+
+    private fun launchPortalSafely() {
+        if (!Settings.canDrawOverlays(this)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        else startForegroundService(Intent(this, OverlayService::class.java))
+    }
+
+    private fun refreshObsidian() { if (::graphView.isInitialized) graphView.reload() }
+    private fun glassBox(fill: Int, strokeCol: Int, radius: Float) = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; cornerRadius = radius; setColor(fill); setStroke(2, strokeCol) }
+}
