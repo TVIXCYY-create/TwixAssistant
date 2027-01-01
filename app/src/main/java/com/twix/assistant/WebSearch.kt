@@ -15,7 +15,7 @@ object WebSearch {
     fun needsSearch(query: String): Boolean {
         val q = query.lowercase()
         val triggers = listOf(
-             "погугли", "найди", "сведения", "расти в знаниях" 
+             "погугли", "найди", "сведения", "расти в знаниях",
             "найди в интернет", "загугли", "сколько стоит", "цена", "когда выйдет",
             ,  "погода"
         )
