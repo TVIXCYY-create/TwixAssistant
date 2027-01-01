@@ -94,14 +94,17 @@ object ChatStore {
         return c
     }
 
-    fun appendMessage(ctx: Context, chatId: String, role: String, text: String) {
+    fun appendMessage(ctx: Context, chatId: String, role: String, text: String, imagePaths: List<String> = emptyList()) {
         val list = getChats(ctx)
         val idx = list.indexOfFirst { it.id == chatId }
         if (idx == -1) return
         val old = list[idx]
-        old.messages.put(JSONObject().put("role", role).put("text", text))
-        val newTitle = if (old.title == "Новый чат" && role == "user") text.take(28) else old.title
+        val imgArr = JSONArray()
+        imagePaths.forEach { imgArr.put(it) }
+        old.messages.put(JSONObject().put("role", role).put("text", text).put("images", imgArr))
+        val newTitle = if (old.title == "Новый чат" && role == "user") text.take(28).ifEmpty { "Референсы" } else old.title
         list[idx] = old.copy(title = newTitle)
         saveChats(ctx, list)
     }
 }
+
