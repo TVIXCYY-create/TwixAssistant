@@ -34,7 +34,7 @@ object ChatStore {
         val arr = JSONArray()
         list.forEach { p ->
             val fArr = JSONArray()
-            p.files.forEach { fArr.put(JSONObject().put("name", f.name).put("content", f.content)) }
+            p.files.forEach { f -> fArr.put(JSONObject().put("name", f.name).put("content", f.content)) }
             arr.put(JSONObject().put("id", p.id).put("name", p.name).put("rules", p.rules).put("files", fArr))
         }
         prefs(ctx).edit().putString("projects", arr.toString()).apply()
@@ -105,4 +105,3 @@ object ChatStore {
         saveChats(ctx, list)
     }
 }
-
