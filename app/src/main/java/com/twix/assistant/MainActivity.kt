@@ -32,12 +32,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val apiKeyInput = EditText(this).apply {
-            hint = rgk-zr4yz7fvrax77huosjbq-6fwdor2qzuv4glgup6auxmpm6w6pc5keqr6q6bkfftuo34khfilq
+            hint = "Вставь API-ключ RGRouter"
             setText(prefs.getString("api_key", ""))
         }
 
         val modelLabel = TextView(this).apply {
-            text = "\nАктивная модель (с авто-резервом):"
+            text = "\nАктивная модель:"
         }
 
         val modelSpinner = Spinner(this).apply {
