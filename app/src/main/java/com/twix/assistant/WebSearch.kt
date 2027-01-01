@@ -2,55 +2,56 @@ package com.twix.assistant
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 object WebSearch {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
         .build()
 
     fun needsSearch(query: String): Boolean {
         val q = query.lowercase()
         val triggers = listOf(
-             "погугли", "найди", "сведения", "расти в знаниях",
-            "найди в интернет", "загугли", "сколько стоит", "цена", "когда выйдет",
-            "погода"
+            "погод", "курс", "доллар", "евро", "новост", "погугли",
+            "загугли", "найди в интернет", "что такое", "кто такой",
+            "когда вышел", "сколько стоит", "цена", "википед"
         )
         return triggers.any { q.contains(it) }
     }
 
     fun search(query: String): String {
         return try {
-            val encoded = URLEncoder.encode(query, "UTF-8")
-             val url = "https://duckduckgo.com" + "/html/?q=" + encoded
-            
+            val cleanQuery = query.replace(Regex("(?i)(погугли|загугли|найди в интернете|что такое|кто такой)"), "").trim().ifEmpty { query }
+            val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
+            val apiUrl = "https://wikipedia.org" + "/w/api.php?action=query&list=search&srsearch=" + encoded + "&utf8=&format=json&srlimit=3"
+
             val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36")
+                .url(apiUrl)
+                .header("User-Agent", "TwixAssistant/1.0 (Android)")
                 .build()
 
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return ""
-                val html = resp.body?.string() ?: return ""
-                val snippets = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL)
-                    .findAll(html)
-                    .map {
-                        it.groupValues[1]
-                            .replace(Regex("<[^>]+>"), "")
-                            .replace("&quot;", "\"")
-                            .replace("&amp;", "&")
-                            .replace("&#x27;", "'")
-                            .trim()
-                    }
-                    .filter { it.isNotBlank() }
-                    .take(5)
-                    .toList()
+                val body = resp.body?.string() ?: return ""
+                val arr = JSONObject(body).optJSONObject("query")?.optJSONArray("search") ?: return ""
+                if (arr.length() == 0) return ""
 
-                if (snippets.isEmpty()) ""
-                else "РЕЗУЛЬТАТЫ ПОИСКА В ИНТЕРНЕТЕ ПО ЗАПРОСУ «$query»:\n" + snippets.joinToString("\n• ", prefix = "• ")
+                val sb = StringBuilder("СВЕДЕНИЯ ИЗ ИНТЕРНЕТА ПО ЗАПРОСУ «$cleanQuery»:\n")
+                for (i in 0 until arr.length()) {
+                    val item = arr.getJSONObject(i)
+                    val title = item.optString("title", "")
+                    val snippet = item.optString("snippet", "")
+                        .replace(Regex("<[^>]+>"), "")
+                        .replace("&quot;", "\"")
+                        .replace("&amp;", "&")
+                        .trim()
+                    if (snippet.isNotEmpty()) sb.append("• $title: $snippet\n")
+                }
+                sb.toString().trim()
             }
         } catch (_: Exception) {
             ""
