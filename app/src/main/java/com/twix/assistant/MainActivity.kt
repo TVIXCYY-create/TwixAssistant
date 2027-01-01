@@ -365,3 +365,371 @@ class MainActivity : AppCompatActivity() {
             }
             wrap.addView(HorizontalScrollView(this).apply { addView(row) })
         }
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 8, 0, 0) }
+        fun act(lbl: String, fn: () -> Unit) = TextView(this).apply { text = lbl; textSize = 11f; setTextColor(colMuted); setPadding(0, 4, 22, 4); setOnClickListener { fn() } }
+        actions.addView(act("🔄 Заново") {
+            val session = ChatStore.getChats(this).find { it.id == currentChatId } ?: return@act
+            val prevUserIdx = (msgIndex - 1).coerceAtLeast(0)
+            if (prevUserIdx < session.messages.length()) {
+                val uTxt = session.messages.getJSONObject(prevUserIdx).getString("text")
+                ChatStore.editMessageAndTrimAfter(this, currentChatId, prevUserIdx, uTxt)
+                loadChat(currentChatId, prefs); askTwix(uTxt, prefs)
+            }
+        })
+        actions.addView(act("Изменить") {
+            val ed = EditText(this).apply { setText(cleanNoSave) }
+            AlertDialog.Builder(this).setTitle("Изменить ответ").setView(ed).setPositiveButton("Сохранить") { _, _ ->
+                ChatStore.updateSingleMessage(this, currentChatId, msgIndex, ed.text.toString()); loadChat(currentChatId, prefs)
+            }.setNegativeButton("Отмена", null).show()
+        })
+        actions.addView(act("Копировать") { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Twix", cleanNoSave)); Toast.makeText(this, "Скопировано", Toast.LENGTH_SHORT).show() })
+        actions.addView(act("Поделиться") { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, cleanNoSave) }, "Поделиться")) })
+        actions.addView(act("Удалить") { ChatStore.deleteMessage(this, currentChatId, msgIndex); loadChat(currentChatId, prefs) })
+
+        wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+    private fun getKeyForProvider(prefs: SharedPreferences, provIdx: Int): String {
+        val specific = prefs.getString("key_prov_$provIdx", "") ?: ""
+        if (specific.isNotEmpty()) return specific.trim()
+        val legacy = prefs.getString("api_key", "") ?: ""
+        return when {
+            provIdx == 0 && (legacy.startsWith("AQ.") || legacy.startsWith("AIza")) -> legacy.trim()
+            provIdx == 1 && legacy.startsWith("rgk-") -> legacy.trim()
+            else -> ""
+        }
+    }
+
+    private fun saveKeyForProvider(prefs: SharedPreferences, provIdx: Int, rawInput: String) {
+        val clean = rawInput.trim().replace("\\s+".toRegex(), "").replace("\"", "")
+        val rgIdx = clean.indexOf("rgk-")
+        val aqIdx = clean.indexOf("AQ.")
+
+        if (aqIdx != -1 && rgIdx != -1) {
+            val gKey = if (aqIdx < rgIdx) clean.substring(aqIdx, rgIdx) else clean.substring(aqIdx)
+            val rKey = if (aqIdx < rgIdx) clean.substring(rgIdx) else clean.substring(rgIdx, aqIdx)
+            prefs.edit()
+                .putString("key_prov_0", gKey)
+                .putString("key_prov_1", rKey)
+                .apply()
+        } else {
+            prefs.edit()
+                .putString("key_prov_$provIdx", clean)
+                .apply()
+        }
+    }
+
+    private fun getBaseUrl(provIdx: Int, key: String): String {
+        return when {
+            provIdx == 0 && key.startsWith("AQ.") ->
+                "https://googleapis.com" + "/v1beta1/publishers/google/models"
+            provIdx == 0 ->
+                "https://googleapis.com" + "/v1beta/openai"
+            provIdx == 1 ->
+                "https://rgrouter.ru" + "/v1"
+            provIdx == 2 ->
+                "https://openrouter.ai" + "/api/v1"
+            else ->
+                "https://groq.com" + "/openai/v1"
+        }
+    }
+    private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
+        val provIdx = prefs.getInt("provider_idx", 0)
+        val key = getKeyForProvider(prefs, provIdx)
+
+        if (key.isBlank()) {
+            loadedModels.clear()
+            loadedModels.add("Введи ключ в Настройках")
+            modelAdapter.notifyDataSetChanged()
+            return
+        }
+
+        if (provIdx == 0 && key.startsWith("AQ.")) {
+            loadedModels.clear()
+            loadedModels.addAll(listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"))
+            modelAdapter.notifyDataSetChanged()
+            val savedModel = prefs.getString("selected_model_0", "")
+            val selIdx = loadedModels.indexOf(savedModel).coerceAtLeast(0)
+            modelSpinner.setSelection(selIdx)
+            if (!silent) Toast.makeText(this, "Готово: Vertex AI Express (Gemini)", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val baseUrl = getBaseUrl(provIdx, key)
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val req = if (provIdx == 0 && key.startsWith("AIza")) {
+                    val modelsUrl = "https://googleapis.com" + "/v1beta/models?key=$key"
+                    Request.Builder().url(modelsUrl).build()
+                } else {
+                    Request.Builder().url("$baseUrl/models").addHeader("Authorization", "Bearer $key").build()
+                }
+                client.newCall(req).execute().use { r ->
+                    val bodyStr = r.body?.string()?.trim() ?: ""
+                    if (r.isSuccessful) {
+                        val arr = if (bodyStr.startsWith("[")) JSONArray(bodyStr)
+                        else JSONObject(bodyStr).optJSONArray("data") ?: JSONObject(bodyStr).optJSONArray("models") ?: JSONArray()
+                        val list = mutableListOf<String>()
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i)
+                            val id = (item?.optString("id")?.ifEmpty { item.optString("name") } ?: arr.optString(i)).removePrefix("models/")
+                            if (id.isNotEmpty()) list.add(id)
+                        }
+
+                        withContext(Dispatchers.Main) {
+                            loadedModels.clear()
+                            if (list.isEmpty()) loadedModels.add("Нет доступных моделей") else loadedModels.addAll(list)
+                            modelAdapter.notifyDataSetChanged()
+                            val savedModel = prefs.getString("selected_model_$provIdx", "")
+                            val selIdx = loadedModels.indexOf(savedModel).coerceAtLeast(0)
+                            if (loadedModels.isNotEmpty()) modelSpinner.setSelection(selIdx)
+                            if (!silent) Toast.makeText(this@MainActivity, "Загружено моделей: ${list.size}", Toast.LENGTH_SHORT).show()
+                        }
+                    } else if (!silent) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, "Код ${r.code}: ${bodyStr.take(120)}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (!silent) withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Сеть: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+    private fun askTwix(prompt: String, prefs: SharedPreferences) {
+        val provIdx = prefs.getInt("provider_idx", 0)
+        val key = getKeyForProvider(prefs, provIdx)
+        if (key.isBlank()) {
+            Toast.makeText(this, "Введи API-ключ для этого провайдера в Настройках", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val model = (modelSpinner.selectedItem as? String)?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("selected_model_$provIdx", "")
+            ?: ""
+        if (model.isBlank() || model.startsWith("Введи") || model.startsWith("Нет")) {
+            Toast.makeText(this, "Нет активной модели по ключу", Toast.LENGTH_SHORT).show()
+            return
+        }
+        prefs.edit().putString("selected_model_$provIdx", model).apply()
+
+        val session = ChatStore.getChats(this).find { it.id == currentChatId }
+        val proj = if (session?.projectId != null) ChatStore.getProjects(this).find { it.id == session.projectId } else null
+        val pBlock = if (proj != null) "\nПРОЕКТ (${proj.name}):\n${proj.rules}\n" + proj.files.joinToString("\n") { "=== ${it.name} ===\n${it.content}" } + ChatStore.getProjectSharedHistory(this, proj.id, currentChatId) else ""
+        val sys = VaultManager.systemPrompt + "\n" + VaultManager.readMemoryCompact(this) + pBlock
+
+        val imgsB64 = pendingImagesB64.toList()
+        val imgsPaths = pendingImagePaths.toList()
+        val filesTxt = pendingFileTexts.joinToString("\n\n")
+        val docsSnapshot = pendingDocs.toList()
+        clearAttachment()
+
+        val loaderView = PulseLoaderView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 84) }
+        val streamTv = TextView(this).apply { setTextColor(colFrozen); textSize = 15f; setLineSpacing(6f, 1f); setPadding(0, 10, 24, 14); visibility = View.GONE }
+        messagesBox.addView(loaderView)
+        messagesBox.addView(streamTv)
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+
+        val isVertex = provIdx == 0 && key.startsWith("AQ.")
+        val baseUrl = getBaseUrl(provIdx, key)
+        val chatUrl = when {
+            isVertex -> "$baseUrl/$model:streamGenerateContent?alt=sse&key=$key"
+            provIdx == 0 && key.startsWith("AIza") -> "$baseUrl/chat/completions?key=$key"
+            else -> "$baseUrl/chat/completions"
+        }
+
+        CoroutineScope(Dispatchers.IO).launch {
+            val webCtx = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
+            val finalSys = if (webCtx.isNotEmpty()) "$sys\n\n$webCtx" else sys
+            val fullAcc = StringBuilder()
+            var errText = ""
+
+            try {
+                val payload = if (isVertex) {
+                    val contents = JSONArray()
+                    val hist = session?.messages ?: JSONArray()
+                    for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
+                        val item = hist.getJSONObject(h)
+                        val role = if (item.getString("role") == "assistant") "model" else "user"
+                        contents.put(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", item.getString("text")))))
+                    }
+                    val uParts = JSONArray().put(JSONObject().put("text", if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt))
+                    for (b64 in imgsB64) uParts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64)))
+                    contents.put(JSONObject().put("role", "user").put("parts", uParts))
+
+                    JSONObject()
+                        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", finalSys))))
+                        .put("contents", contents)
+                        .put("generationConfig", JSONObject().put("maxOutputTokens", 8192))
+                } else {
+                    val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", finalSys))
+                    val hist = session?.messages ?: JSONArray()
+                    for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
+                        val item = hist.getJSONObject(h)
+                        val cleanH = item.getString("text").replace("\u0000", "")
+                        if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
+                    }
+                    val fullPrompt = if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt
+                    val uContent: Any = if (imgsB64.isNotEmpty()) {
+                        JSONArray().put(JSONObject().put("type", "text").put("text", fullPrompt)).apply {
+                            for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))
+                        }
+                    } else fullPrompt
+                    msgs.put(JSONObject().put("role", "user").put("content", uContent))
+                    JSONObject().put("model", model).put("messages", msgs).put("stream", true).put("max_tokens", 8192).apply {
+                        if (!useReasoning) put("reasoning_effort", "none")
+                    }
+                }
+
+                val reqB = Request.Builder().url(chatUrl).post(payload.toString().toRequestBody("application/json".toMediaType()))
+                if (isVertex) {
+                    reqB.addHeader("x-goog-api-key", key)
+                } else if (!key.startsWith("AIza")) {
+                    reqB.addHeader("Authorization", "Bearer $key")
+                }
+
+                client.newCall(reqB.build()).execute().use { r ->
+                    if (!r.isSuccessful) {
+                        errText = "Ошибка (${r.code}): ${r.body?.string()?.take(220)}"
+                    } else {
+                        val reader = r.body?.byteStream()?.bufferedReader()
+                        var line: String?
+                        while (reader?.readLine().also { line = it } != null) {
+                            val l = line!!.trim()
+                            if (!l.startsWith("data:")) continue
+                            val dataStr = l.removePrefix("data:").trim()
+                            if (dataStr == "[DONE]") break
+                            try {
+                                val json = JSONObject(dataStr)
+                                val delta = if (isVertex) {
+                                    json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text", "") ?: ""
+                                } else {
+                                    json.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").optString("content", "")
+                                }
+                                if (delta.isNotEmpty()) {
+                                    fullAcc.append(delta)
+                                    val previewNow = ArtifactPreview.stripTagsAndCode(VaultManager.cleanReply(fullAcc.toString()))
+                                    withContext(Dispatchers.Main) {
+                                        if (loaderView.visibility == View.VISIBLE) {
+                                            loaderView.visibility = View.GONE
+                                            streamTv.visibility = View.VISIBLE
+                                        }
+                                        streamTv.text = previewNow.ifEmpty { "Генерирую..." }
+                                        chatScroll.fullScroll(View.FOCUS_DOWN)
+                                    }
+                                }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                errText = "Сеть: ${e.message}"
+            }
+
+            withContext(Dispatchers.Main) {
+                messagesBox.removeView(loaderView)
+                messagesBox.removeView(streamTv)
+                val finalAns = fullAcc.toString()
+                if (finalAns.isNotEmpty()) {
+                    ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", finalAns)
+                    loadChat(currentChatId, prefs)
+                    val saved = VaultManager.autoUpsertNode(this@MainActivity, finalAns, imgsPaths, docsSnapshot)
+                    if (saved != null) Toast.makeText(this@MainActivity, saved, Toast.LENGTH_SHORT).show()
+                } else {
+                    ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", errText.ifEmpty { "Пустой ответ от модели." })
+                    loadChat(currentChatId, prefs)
+                }
+            }
+        }
+    }
+    private fun buildObs() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(12, 12, 12, 12)
+        graphView = GraphView(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(-1, -1) }
+        addView(graphView)
+    }
+
+    private fun buildSet(prefs: SharedPreferences) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(24, 24, 24, 24)
+        addView(TextView(this@MainActivity).apply { text = "Провайдер ИИ (переключается вручную)"; setTextColor(colMuted); textSize = 12f; setPadding(0, 0, 0, 8) })
+
+        val keyEd = EditText(this@MainActivity).apply {
+            hint = "Вставь API-ключ для выбранного провайдера"
+            setHintTextColor(colMuted)
+            setTextColor(Color.WHITE)
+            background = glassBox(colBg, colIndigo, 18f)
+            setPadding(22, 18, 22, 18)
+            setText(getKeyForProvider(prefs, prefs.getInt("provider_idx", 0)))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 14, 0, 0) }
+        }
+
+        val provSpin = Spinner(this@MainActivity).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, providers)
+            setSelection(prefs.getInt("provider_idx", 0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    (v as? TextView)?.setTextColor(colFrozen)
+                    prefs.edit().putInt("provider_idx", pos).apply()
+                    keyEd.setText(getKeyForProvider(prefs, pos))
+                    fetchModelsFromApi(prefs, silent = true)
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+
+        addView(provSpin)
+        addView(keyEd)
+        addView(TextView(this@MainActivity).apply {
+            text = "Сохранить ключ и загрузить модели"
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colBg)
+            background = glassBox(colFrozen, colFrozen, 18f)
+            setPadding(0, 18, 0, 18)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 16, 0, 16) }
+            setOnClickListener {
+                val curProv = provSpin.selectedItemPosition
+                saveKeyForProvider(prefs, curProv, keyEd.text.toString())
+                keyEd.setText(getKeyForProvider(prefs, curProv))
+                fetchModelsFromApi(prefs, silent = false)
+            }
+        })
+
+        val portalRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        portalRow.addView(TextView(this@MainActivity).apply {
+            text = "▶ Запустить портал"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = glassBox(colSapphire, colCyan, 18f)
+            setPadding(0, 18, 0, 18)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, 8, 0) }
+            setOnClickListener {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+                } else {
+                    launchPortalSafely()
+                }
+            }
+        })
+        portalRow.addView(TextView(this@MainActivity).apply {
+            text = "■ Выключить портал"
+            gravity = Gravity.CENTER
+            setTextColor(colFrozen)
+            background = glassBox(colIndigo, colSapphire, 18f)
+            setPadding(0, 18, 0, 18)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8, 0, 0, 0) }
+            setOnClickListener {
+                stopService(Intent(this@MainActivity, OverlayService::class.java))
+                Toast.makeText(this@MainActivity, "Портал выключен", Toast.LENGTH_SHORT).show()
+            }
+        })
+        addView(portalRow)
+    }
+
+    private fun launchPortalSafely() {
+        if (!Settings.canDrawOverlays(this)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        else startForegroundService(Intent(this, OverlayService::class.java))
+    }
+
+    private fun refreshObsidian() { if (::graphView.isInitialized) graphView.reload() }
+    private fun glassBox(fill: Int, strokeCol: Int, radius: Float) = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; cornerRadius = radius; setColor(fill); setStroke(2, strokeCol) }
+}
