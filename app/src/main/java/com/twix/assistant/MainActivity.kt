@@ -421,15 +421,15 @@ class MainActivity : AppCompatActivity() {
     private fun getBaseUrl(provIdx: Int, key: String): String {
         return when {
             provIdx == 0 && key.startsWith("AQ.") ->
-                "https://googleapis.com" + "/v1beta1/publishers/google/models"
+                "https://aiplatform.googleapis.com" + "/v1beta1/publishers/google/models"
             provIdx == 0 ->
-                "https://googleapis.com" + "/v1beta/openai"
+                "https://generativelanguage.googleapis.com" + "/v1beta/openai"
             provIdx == 1 ->
                 "https://rgrouter.ru" + "/v1"
             provIdx == 2 ->
                 "https://openrouter.ai" + "/api/v1"
             else ->
-                "https://groq.com" + "/openai/v1"
+                "https://api.groq.com" + "/openai/v1"
         }
     }
     private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
@@ -458,7 +458,7 @@ class MainActivity : AppCompatActivity() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val req = if (provIdx == 0 && key.startsWith("AIza")) {
-                    val modelsUrl = "https://googleapis.com" + "/v1beta/models?key=$key"
+                    val modelsUrl = "https://generativelanguage.googleapis.com" + "/v1beta/models?key=$key"
                     Request.Builder().url(modelsUrl).build()
                 } else {
                     Request.Builder().url("$baseUrl/models").addHeader("Authorization", "Bearer $key").build()
