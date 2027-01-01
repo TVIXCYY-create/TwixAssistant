@@ -25,6 +25,9 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="specialUse" />
+        <uses-permission android:name="android.permission.RECORD_AUDIO" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+        
     </application>
         <queries>
         <package android:name="md.obsidian" />
