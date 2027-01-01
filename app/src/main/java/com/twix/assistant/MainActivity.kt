@@ -246,7 +246,7 @@ class MainActivity : AppCompatActivity() {
         val cleanText = VaultManager.cleanReply(rawReply)
         val codeBlock = ArtifactPreview.extractCodeBlock(cleanText)
         val textWithoutCode = if (codeBlock != null) {
-            cleanText.replace(Regex("```[a-zA-Z0-9_-]*\\s*\\n[\\s\(\S\)]*?```"), "").trim()
+               cleanText.replace(Regex("```[a-zA-Z0-9_-]*\\s*\\n.*?```", RegexOption.DOT_MATCHES_ALL), "").trim()
         } else cleanText
 
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 10, 24, 16) }
