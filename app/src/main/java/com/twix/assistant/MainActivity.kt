@@ -169,7 +169,7 @@ class MainActivity : AppCompatActivity() {
         val key = prefs.getString("api_key", "") ?: ""
         val url = String(Base64.decode("aHR0cHM6Ly9yZ3JvdXRlci5ydS92MS9jaGF0L2NvbXBsZXRpb25z", Base64.DEFAULT))
         val memory = VaultManager.readMemory(this, prefs.getString("obsidian_uri", null))
-        val sys = "Ты Твикс — напарник по дизайну и Godot. Память о пользователе:\n$memory\nРазбирай дизайн: 1. ЧТО ХОРОШО 2. ЧТО ПЛОХО 3. ГДЕ ПРИМЕНИТЬ. В конце добавь строку: [SAVE: Папка | Имя_файла | [[Связь1]] #тег] (Папка: 01_Обо_мне, 02_Библиотека_дизайна, 03_Моя_игра_Godot, 04_Входящие_файлы)."
+        val sys = "${VaultManager.systemPrompt}\n\nПАМЯТЬ ИЗ OBSIDIAN:\n$memory"
         val start = prefs.getInt("model_index", 0)
 
         CoroutineScope(Dispatchers.IO).launch {
