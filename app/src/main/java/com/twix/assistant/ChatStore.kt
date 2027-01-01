@@ -14,7 +14,7 @@ object ChatStore {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("twix_chats_db", Context.MODE_PRIVATE)
 
     fun getProjects(ctx: Context): MutableList<Project> {
-        val raw = prefs(ctx).getString("projects", "[]") ?: "[]"
+        val raw = prefs(ctx).getString("projects", "") ?: ""
         val arr = JSONArray(raw)
         val list = mutableListOf<Project>()
         for (i in 0 until arr.length()) {
@@ -66,8 +66,24 @@ object ChatStore {
         }
     }
 
+    fun getProjectSharedHistory(ctx: Context, projectId: String, currentChatId: String): String {
+        val projectChats = getChats(ctx).filter { it.projectId == projectId && it.id != currentChatId }
+        if (projectChats.isEmpty()) return ""
+        val sb = StringBuilder("\nОБЩАЯ ПАМЯТЬ ИЗ СОСЕДНИХ ЧАТОВ ПРОЕКТА:\n")
+        for (c in projectChats.take(5)) {
+            val len = c.messages.length()
+            if (len == 0) continue
+            sb.append("Чат «${c.title}»:\n")
+            for (i in (len - 4).coerceAtLeast(0) until len) {
+                val m = c.messages.getJSONObject(i)
+                sb.append("- ${m.getString("role")}: ${m.getString("text").take(250)}\n")
+            }
+        }
+        return sb.toString()
+    }
+
     fun getChats(ctx: Context): MutableList<ChatSession> {
-        val raw = prefs(ctx).getString("chats", "[]") ?: "[]"
+        val raw = prefs(ctx).getString("chats", "") ?: ""
         val arr = JSONArray(raw)
         val list = mutableListOf<ChatSession>()
         for (i in 0 until arr.length()) {
@@ -106,5 +122,43 @@ object ChatStore {
         list[idx] = old.copy(title = newTitle)
         saveChats(ctx, list)
     }
-}
 
+    fun editMessageAndTrimAfter(ctx: Context, chatId: String, msgIndex: Int, newText: String) {
+        val list = getChats(ctx)
+        val idx = list.indexOfFirst { it.id == chatId }
+        if (idx == -1) return
+        val old = list[idx]
+        val newArr = JSONArray()
+        for (i in 0..msgIndex.coerceAtMost(old.messages.length() - 1)) {
+            val item = old.messages.getJSONObject(i)
+            if (i == msgIndex) item.put("text", newText)
+            newArr.put(item)
+        }
+        list[idx] = old.copy(messages = newArr)
+        saveChats(ctx, list)
+    }
+
+    fun updateSingleMessage(ctx: Context, chatId: String, msgIndex: Int, newText: String) {
+        val list = getChats(ctx)
+        val idx = list.indexOfFirst { it.id == chatId }
+        if (idx == -1) return
+        val old = list[idx]
+        if (msgIndex in 0 until old.messages.length()) {
+            old.messages.getJSONObject(msgIndex).put("text", newText)
+            saveChats(ctx, list)
+        }
+    }
+
+    fun deleteMessage(ctx: Context, chatId: String, msgIndex: Int) {
+        val list = getChats(ctx)
+        val idx = list.indexOfFirst { it.id == chatId }
+        if (idx == -1) return
+        val old = list[idx]
+        val newArr = JSONArray()
+        for (i in 0 until old.messages.length()) {
+            if (i != msgIndex) newArr.put(old.messages.getJSONObject(i))
+        }
+        list[idx] = old.copy(messages = newArr)
+        saveChats(ctx, list)
+    }
+}
