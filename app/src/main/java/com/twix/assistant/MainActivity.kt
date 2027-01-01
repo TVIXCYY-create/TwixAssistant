@@ -393,7 +393,10 @@ class MainActivity : AppCompatActivity() {
         val key = prefs.getString("api_key", "") ?: ""
         val provIdx = prefs.getInt("provider_idx", 0)
         if (provIdx == 0 && key.startsWith("AQ.")) {
-            val b64Vertex = "aHR0cHM6Ly9haXBsYXRmb3JtLmdvb2dsZWFwaXMuY29tL3YxYmV0YTEvcHVibGlzaGVycy9nb29nbGUvbW9kZWxz"
+                    if (provIdx == 0 && key.startsWith("AQ.")) {
+            val b64Vertex = "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL21vZGVscw=="
+            return String(Base64.decode(b64Vertex, Base64.DEFAULT))
+                    }
             return String(Base64.decode(b64Vertex, Base64.DEFAULT))
         }
         val b64 = when (provIdx) {
