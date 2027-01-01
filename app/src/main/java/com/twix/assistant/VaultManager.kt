@@ -3,6 +3,7 @@ package com.twix.assistant
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -33,7 +34,12 @@ object VaultManager {
         return sb.toString()
     }
 
-    fun saveSmartCard(ctx: Context, uriStr: String, content: String): String {
+    fun saveSmartCard(
+        ctx: Context,
+        uriStr: String,
+        content: String,
+        imagePaths: List<String> = emptyList()
+    ): String {
         ensureFolders(ctx, uriStr)
         val root = DocumentFile.fromTreeUri(ctx, Uri.parse(uriStr)) ?: return "Ошибка папки"
         val meta = Regex("\\[SAVE:\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^\\]]+)\\]").find(content)
@@ -43,10 +49,36 @@ object VaultManager {
         val title = rawName.replace(Regex("[^а-яА-Яa-zA-Z0-9_-]"), "_")
         val links = meta?.groupValues?.get(3)?.trim() ?: "[[Дизайн]] #twix"
 
+        val attachmentsDir = root.findFile("attachments") ?: root.createDirectory("attachments") ?: root
+        val embeddedImages = StringBuilder()
+
+        imagePaths.forEachIndexed { idx, path ->
+            val srcFile = File(path)
+            if (srcFile.exists()) {
+                val imgName = "${title}_${stamp}_$idx.jpg"
+                val destFile = attachmentsDir.createFile("image/jpeg", imgName)
+                if (destFile != null) {
+                    try {
+                        srcFile.inputStream().use { input ->
+                            ctx.contentResolver.openOutputStream(destFile.uri)?.use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                        embeddedImages.append("![[$imgName]]\n")
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }
+            }
+        }
+
         val dir = root.findFile(folderName) ?: root.createDirectory(folderName)
         val file = dir?.createFile("text/markdown", "$title.md") ?: return "Ошибка файла"
+        val imagesBlock = if (embeddedImages.isNotEmpty()) "\n\n$embeddedImages" else ""
+        val cleanText = cleanReply(content).replace("] [[", "[[")
+
         ctx.contentResolver.openOutputStream(file.uri)?.use {
-            it.write("# $title\n\nСвязи: $links\n\n${cleanReply(content)}".toByteArray())
+            it.write("# $title\n\nСвязи: $links$imagesBlock\n\n$cleanText".toByteArray())
         }
         return "Записано в $folderName/$title.md"
     }
@@ -64,6 +96,7 @@ object VaultManager {
         }
         return sb.toString()
     }
+
     val systemPrompt = """
         Ты — Твикс, персональный ИИ-напарник и креативный директор на Android-планшете.
         Ты общаешься с хозяйкой на «ты» — живо, без канцелярита и занудства, как свой человек в теме дизайна и геймдева на Godot. тебя также могут использовать как инструмент для простого общения или текстовых ролевых игр.
