@@ -207,7 +207,18 @@ class GraphView(ctx: Context) : FrameLayout(ctx) {
         scroll.addView(box)
         val b = AlertDialog.Builder(context).setTitle(if (existing == null) "Новый узел" else "Карточка: ${existing.title}").setView(scroll)
             .setPositiveButton("Сохранить") { _, _ ->
-                val updated = VaultManager.GraphNode(existing?.id ?: UUID.randomUUID().toString(), titleEd.text.toString().trim().ifEmpty { "Без названия" }, VaultManager.folders[folderSpin.selectedItemPosition], layerEd.text.toString().trim().ifEmpty { "Общий" }, tagsEd.text.toString().split(" ").map { it.trim() }.filter { it.isNotEmpty() }.map { if (it.startsWith("#")) it else "#$it" }, linksEd.text.toString().split(",").map { it.trim() }.filter { it.isNotEmpty() }, contentEd.text.toString().trim(), existing?.imagePaths ?: emptyList(), existing?.docs ?: emptyList(), System.currentTimeMillis())
+                                    val updated = VaultManager.GraphNode(
+                        id = existing?.id ?: UUID.randomUUID().toString(),
+                        title = titleEd.text.toString().trim().ifEmpty { "Без названия" },
+                        folder = VaultManager.folders[folderSpin.selectedItemPosition],
+                        layer = layerEd.text.toString().trim().ifEmpty { "Общий" },
+                        tags = tagsEd.text.toString().split(" ").map { it.trim() }.filter { it.isNotEmpty() }.map { if (it.startsWith("#")) it else "#$it" },
+                        content = contentEd.text.toString().trim(),
+                        links = linksEd.text.toString().split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                        imagePaths = existing?.imagePaths ?: emptyList(),
+                        docs = existing?.docs ?: emptyList(),
+                        updatedAt = System.currentTimeMillis()
+                    )
                 VaultManager.upsertManualNode(context, updated); reload()
             }.setNegativeButton("Закрыть", null)
         if (existing != null) b.setNeutralButton("🗑 Удалить") { _, _ -> VaultManager.deleteNode(context, existing.id); reload() }
