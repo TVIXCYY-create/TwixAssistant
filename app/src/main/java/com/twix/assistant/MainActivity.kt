@@ -242,13 +242,39 @@ class MainActivity : AppCompatActivity() {
         if (text.isNotEmpty()) bubble.addView(TextView(this).apply { this.text = text; setTextColor(Color.WHITE); textSize = 15f })
         wrap.addView(bubble); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
-    private fun addBotBubble(rawReply: String, prefs: SharedPreferences) {
+         private fun addBotBubble(rawReply: String, prefs: SharedPreferences) {
         val cleanText = VaultManager.cleanReply(rawReply)
-        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 10, 36, 14) }
-        val tv = TextView(this).apply { text = cleanText; setTextColor(Color.parseColor("#ECECF1")); textSize = 15f; setLineSpacing(6f, 1f) }
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 12, 0, 0) }
+        val codeBlock = ArtifactPreview.extractCodeBlock(cleanText)
+        val textWithoutCode = if (codeBlock != null) {
+            cleanText.replace(Regex("```[a-zA-Z0-9_-]*\\s*\\n[\\s\(\S\)]*?```"), "").trim()
+        } else cleanText
+
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 10, 24, 16) }
+        if (textWithoutCode.isNotEmpty()) {
+            wrap.addView(TextView(this).apply { text = textWithoutCode; setTextColor(Color.parseColor("#ECECF1")); textSize = 15f; setLineSpacing(6f, 1f) })
+        }
+
+        if (codeBlock != null && codeBlock.isInteractive) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundBox(bgSurface, 24f)
+                setPadding(14, 14, 14, 14)
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 12, 0, 8) }
+            }
+            card.addView(ArtifactPreview.createConfiguredWebView(this, codeBlock.code, 720))
+            wrap.addView(card)
+        }
+
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 10, 0, 0) }
         actions.addView(TextView(this).apply { text = "Копировать"; textSize = 12f; setTextColor(textMuted); setPadding(0, 6, 28, 6); setOnClickListener { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Twix", cleanText)); Toast.makeText(this@MainActivity, "Скопировано", Toast.LENGTH_SHORT).show() } })
-        wrap.addView(tv); wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+        if (codeBlock != null) {
+            actions.addView(TextView(this).apply {
+                text = if (codeBlock.isInteractive) "⛶ На весь экран / Код" else "📄 Открыть файл (.${codeBlock.lang})"
+                textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(accentGreen); setPadding(0, 6, 24, 6)
+                setOnClickListener { ArtifactPreview.openFullscreenDialog(this@MainActivity, codeBlock) }
+            })
+        }
+        wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
         private fun askTwix(prompt: String, prefs: SharedPreferences) {
