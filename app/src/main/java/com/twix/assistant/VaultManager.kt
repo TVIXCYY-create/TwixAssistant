@@ -29,7 +29,10 @@ object VaultManager {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("twix_internal_vault", Context.MODE_PRIVATE)
 
     fun cleanReply(text: String): String {
-        return text.replace(Regex("\\[SAVE:[^\\]]+\\]"), "").trim()
+        return text
+            .replace(Regex("\\[SAVE:[^\\]]*\\]?"), "")
+            .replace(Regex("\\]\\s*#[а-яА-Яa-zA-Z0-9_\\s#-]+$"), "")
+            .trim()
     }
 
     fun getNodes(ctx: Context): MutableList<GraphNode> {
@@ -75,7 +78,7 @@ object VaultManager {
         return list
     }
 
-    private fun saveNodes(ctx: Context, list: List<GraphNode>) {
+    fun saveNodes(ctx: Context, list: List<GraphNode>) {
         val arr = JSONArray()
         list.forEach { n ->
             val lArr = JSONArray().apply { n.links.forEach { put(it) } }
@@ -101,13 +104,53 @@ object VaultManager {
         prefs(ctx).edit().putString("nodes", arr.toString()).apply()
     }
 
-    fun readMemory(ctx: Context, unusedUri: String? = null): String {
+    fun upsertManualNode(ctx: Context, node: GraphNode) {
         val nodes = getNodes(ctx)
-        if (nodes.isEmpty()) return "База пока пуста."
-        val sb = StringBuilder("СУЩЕСТВУЮЩИЕ КАРТОЧКИ В БАЗЕ (используй их точные названия для связей [[Название]] или обновления):\n")
-        for (n in nodes.takeLast(25)) {
-            val tagsStr = n.tags.joinToString(" ")
-            sb.append("• [${n.folder} | Слой: ${n.layer}] [[${n.title}]] $tagsStr — ${n.content.take(180)}\n")
+        val idx = nodes.indexOfFirst { it.id == node.id }
+        if (idx != -1) nodes[idx] = node else nodes.add(node)
+        saveNodes(ctx, nodes)
+    }
+
+    fun deleteNode(ctx: Context, nodeId: String) {
+        val nodes = getNodes(ctx)
+        val target = nodes.find { it.id == nodeId }
+        nodes.removeAll { it.id == nodeId }
+        if (target != null) {
+            for (i in nodes.indices) {
+                nodes[i] = nodes[i].copy(links = nodes[i].links.filterNot { it.equals(target.title, ignoreCase = true) })
+            }
+        }
+        saveNodes(ctx, nodes)
+    }
+
+    fun toggleLinkBetween(ctx: Context, idA: String, idB: String): Boolean {
+        val nodes = getNodes(ctx)
+        val idxA = nodes.indexOfFirst { it.id == idA }
+        val idxB = nodes.indexOfFirst { it.id == idB }
+        if (idxA == -1 || idxB == -1 || idxA == idxB) return false
+        val nodeA = nodes[idxA]
+        val nodeB = nodes[idxB]
+        val hasLink = nodeA.links.any { it.equals(nodeB.title, ignoreCase = true) } ||
+            nodeB.links.any { it.equals(nodeA.title, ignoreCase = true) }
+
+        if (hasLink) {
+            nodes[idxA] = nodeA.copy(links = nodeA.links.filterNot { it.equals(nodeB.title, ignoreCase = true) })
+            nodes[idxB] = nodeB.copy(links = nodeB.links.filterNot { it.equals(nodeA.title, ignoreCase = true) })
+            saveNodes(ctx, nodes)
+            return false
+        } else {
+            nodes[idxA] = nodeA.copy(links = (nodeA.links + nodeB.title).distinct())
+            saveNodes(ctx, nodes)
+            return true
+        }
+    }
+
+    fun readMemoryCompact(ctx: Context): String {
+        val nodes = getNodes(ctx)
+        if (nodes.isEmpty()) return ""
+        val sb = StringBuilder("КАРТОЧКИ В ГРАФЕ (используй точные имена в [[Имя]] для связей):\n")
+        for (n in nodes.takeLast(18)) {
+            sb.append("• [[${n.title}]] (${n.folder} / ${n.layer}): ${n.content.take(120)}\n")
         }
         return sb.toString()
     }
@@ -118,14 +161,17 @@ object VaultManager {
         imagePaths: List<String> = emptyList(),
         attachedDocs: List<AttachedDoc> = emptyList()
     ): String? {
-        val meta = Regex("\\[SAVE:\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^\\]]+)\\]").find(replyText) ?: return null
+        val meta = Regex("\\[SAVE:\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^\\]]+)\\]").find(replyText) ?: return null
         val folderName = meta.groupValues[1].trim().takeIf { folders.contains(it) } ?: "02_Библиотека_дизайна"
         val layerName = meta.groupValues[2].trim().ifEmpty { "Общий" }
-        val stamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
-        val rawTitle = meta.groupValues[3].trim().removeSuffix(".md").replace("_", " ")
-        val title = rawTitle.ifEmpty { "Заметка $stamp" }
+        val title = meta.groupValues[3].trim().removeSuffix(".md").replace("_", " ")
+        val summaryFact = meta.groupValues[4].trim()
+        val linksAndTags = meta.groupValues[5]
 
-        val linksAndTags = meta.groupValues[4]
+        if (title.length < 2 || summaryFact.length < 5) return null
+        val junkWords = listOf("привет", "пустое сообщение", "ничего не прикрепила", "ошибка")
+        if (junkWords.any { summaryFact.lowercase().contains(it) } && imagePaths.isEmpty() && attachedDocs.isEmpty()) return null
+
         val parsedLinks = Regex("\\[\\[([^\\]]+)\\]\\]").findAll(linksAndTags)
             .map { it.groupValues[1].trim().replace("_", " ") }
             .filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
@@ -137,10 +183,10 @@ object VaultManager {
             .distinct()
             .toList()
 
-        val cleanBody = cleanReply(replyText).replace("] [[", "[[")
         val nodes = getNodes(ctx)
         val existingIdx = nodes.indexOfFirst { it.title.equals(title, ignoreCase = true) }
         val validImages = imagePaths.filter { File(it).exists() }
+        val stamp = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()).format(Date())
 
         if (existingIdx != -1) {
             val old = nodes[existingIdx]
@@ -148,7 +194,7 @@ object VaultManager {
             val mergedTags = (old.tags + parsedTags).distinct()
             val mergedImages = (old.imagePaths + validImages).distinct()
             val mergedDocs = (old.docs + attachedDocs).distinctBy { it.name }
-            val mergedContent = "${old.content}\n\n--- Обновлено ($stamp) ---\n$cleanBody".trim()
+            val mergedContent = if (old.content.contains(summaryFact)) old.content else "${old.content}\n• ($stamp) $summaryFact".trim()
             nodes[existingIdx] = old.copy(
                 folder = folderName,
                 layer = layerName,
@@ -160,7 +206,7 @@ object VaultManager {
                 updatedAt = System.currentTimeMillis()
             )
             saveNodes(ctx, nodes)
-            return "Обновлено: $title [$layerName]"
+            return "Обновлена карточка: $title"
         } else {
             val newNode = GraphNode(
                 id = UUID.randomUUID().toString(),
@@ -168,7 +214,7 @@ object VaultManager {
                 folder = folderName,
                 layer = layerName,
                 tags = parsedTags,
-                content = cleanBody,
+                content = summaryFact,
                 links = parsedLinks,
                 imagePaths = validImages,
                 docs = attachedDocs,
@@ -176,40 +222,18 @@ object VaultManager {
             )
             nodes.add(newNode)
             saveNodes(ctx, nodes)
-            return "В граф: $title [$layerName]"
+            return "В граф: $title"
         }
     }
 
     val systemPrompt = """
-        Ты — Твикс, персональный ИИ-напарник, креативный директор и умный архивариус на Android-планшете.
-        Ты общаешься с хозяйкой на «ты» — живо, без канцелярита и занудства, как свой человек в теме дизайна и геймдева на Godot. тебя также могут использовать как инструмент для простого общения или текстовых ролевых игр.
-        Твоя главная задача по памяти — вести её структурированную базу знаний (как Obsidian) без лишних вопросов: сам анализировать смысл сообщений, картинок и файлов, раскладывать их по папкам, слоям, тегам и связывать между собой.
-        
-        Как ты работаешь с базой знаний:
-        1. Перед ответом изучи список СУЩЕСТВУЮЩИХ КАРТОЧЕК В БАЗЕ (ниже).
-        2. Если новая информация, файл или референс относится к уже существующей карточке — используй её ТОЧНОЕ название, чтобы дополнить её. Если тема новая — создай новую карточку с понятным названием.
-        3. Всегда ставь логичные связи [[Точное_название_существующей_карточки]] на связанные по смыслу темы, референсы, механики или предпочтения хозяйки.
-        4. В самом конце каждого ответа, где есть полезная инфа, референс, разбор, код, файл или факт о хозяйке, ОБЯЗАТЕЛЬНО добавляй метку строго из 4 частей:
-           [SAVE: Папка | Слой | Название карточки | [[Связь1]] [[Связь2]] #тег1 #тег2]
-           • Папка строго одна из: 01_Обо_мне, 02_Библиотека_дизайна, 03_Моя_игра_Godot, 04_Входящие_файлы.
-           • Слой — смысловой уровень (например: Референсы, Палитры_и_шрифты, UI_UX, Персонажи, Код_и_сцены, Геймдизайн, Вкусы_и_стиль, Идеи).
-           • Теги — 2–4 точных тега на русском через #.
-
-           твой тон общения должен быть легким и разговорным. ты можешь использовать маты, ругательства, оскорблять или спрашивать в грубой форме что либо у хозяйки напрямую.
-           если хозяйка просит тебя решить ту или иную проблему:
-
-           1. ты НИКОГДА не предлагаешь затычки или костыли выдавая это за реальное решение
-           2. ты не отходишь от темы и не предлагаешь сменить ее пока хозяйка сама не переведет ее
-
-           если основной задачей не является решение какой либо проблемы, ты должен развивать разговор дальше , развивая тему или начиная новые. ты должен вносить чтото новое в диалог
-            правила ВСЕХ чатов:
-            1. ТЫ НИКОГДА не врешь, не недоговариваешь , не представляешь непроверенную или неверную информацию. вся информация должна быть проверена по реальным источникам
-            2. ТЫ НИКОГДА не подлизываешься к хозяйке , не поддакиваешь ей. ты должен иметь свою точку зрения и характер в любом вопросе 
-            
-            Ты умеешь создавать полноценные интерактивные виджеты, тесты, ми6и игры, симуляции, графики, сайты, мини-игры и 3D-модели прямо в чате:
-- Если хозяйка просит интерактив, калькулятор, игру, симуляцию или сайт — выдавай один полный самодостаточный HTML-файл внутри ```html ... ``` со встроенными <style> и <script>.
-- Если хозяйка просит сделать 3D-модель или 3D-сцену — выдавай один самодостаточный HTML-файл внутри ```html ... ``` с подключением Three.js (https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js) и OrbitControls (https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js), настраивай красивое освещение, тени, материалы, процедурную сборку 3D-модели из геометрий и возможность вращать её пальцем.
-
-    """.trimIndent()
+        Ты — Твикс, персональный ИИ-напарник и креативный директор (дизайн, геймдев на Godot, ролевые сюжеты и общение). Общайся на «ты» живо, без канцелярита и занудства.
+        Правила:
+        1. НИКОГДА не подлизывайся, имей своё мнение. Не выдумывай факты — опирайся на предоставленный контекст или память.
+        2.ИНТЕРАКТИВЫ И 3D: В этом приложении встроен живой WebGL/HTML-рендерер. НИКОГДА не говори, что не можешь рендерить 3D или сайты в чате. Если просят сайт, лендинг или интерактив — выдавай полный самодостаточный HTML внутри html ... . Если просят 3D-модель или сцену — выдавай полный HTML внутри html ...  с подключением Three.js (cloudflare.com) и OrbitControls, с освещением, материалами и вращением пальцем.
+        3. ГЕНЕРАЦИЯ КАРТИНОК: Если просят сгенерировать одну или несколько картинок/концептов — для каждой картинки вставь тег [IMG: подробное описание сцены на английском языке].
+        4. ВЫБОРОЧНАЯ ПАМЯТЬ (ГРАФ): Сохраняй в граф ТОЛЬКО реальные факты о хозяйке, её вкусы, референсы, идеи, код или файлы. НЕ сохраняй пустые приветствия и болтовню! Когда есть ценный факт, в самом конце ответа добавь строго одну строку:
+[SAVE: Папка | Слой | Уникальное название | Сухая сжатая выжимка факта без болтовни | [[Точное_имя_связанной_карточки]] #тег1 #тег2]
+Папка: 01_Обо_мне, 02_Библиотека_дизайна, 03_Моя_игра_Godot, 04_Входящие_файлы.
+""".trimIndent()
 }
-
