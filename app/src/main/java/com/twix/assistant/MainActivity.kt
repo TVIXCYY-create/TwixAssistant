@@ -389,25 +389,12 @@ class MainActivity : AppCompatActivity() {
 
         wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
-        private fun getBaseUrl(prefs: SharedPreferences): String {
+            private fun getBaseUrl(prefs: SharedPreferences): String {
         val key = prefs.getString("api_key", "") ?: ""
         val provIdx = prefs.getInt("provider_idx", 0)
         if (provIdx == 0 && key.startsWith("AQ.")) {
-                    if (provIdx == 0 && key.startsWith("AQ.")) {
-            val b64Vertex = "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL21vZGVscw=="
-            return String(Base64.decode(b64Vertex, Base64.DEFAULT))
-                    }
-            return String(Base64.decode(b64Vertex, Base64.DEFAULT))
-        }
-        val b64 = when (provIdx) {
-            0 -> "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb20vdjFiZXRhL29wZW5haQ=="
-            1 -> "aHR0cHM6Ly9yZ3JvdXRlci5ydS92MQ=="
-            2 -> "aHR0cHM6Ly9vcGVucm91dGVyLmFpL2FwaS92MQ=="
-            else -> "aHR0cHM6Ly9hcGkuZ3JvcS5jb20vb3BlbmFpL3Yx"
-        }
-        return String(Base64.decode(b64, Base64.DEFAULT))
-    }
-
+            val b64Vertex = "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb
+            
     private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
         val key = prefs.getString("api_key", "") ?: ""
         if (key.isBlank()) {
