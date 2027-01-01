@@ -19,7 +19,7 @@ object ArtifactPreview {
     data class CodeBlock(val lang: String, val code: String, val isInteractive: Boolean, val is3D: Boolean)
 
     fun extractCodeBlock(text: String): CodeBlock? {
-        val match = Regex("```([a-zA-Z0-9_-]*)\\s*\\n([\\s\(\S\)]*?)```").find(text) ?: return null
+        val match = Regex("```([a-zA-Z0-9_-]*)\\s*\\n(.*?)```", RegexOption.DOT_MATCHES_ALL).find(text) ?: return null
         val lang = match.groupValues[1].trim().lowercase().ifEmpty { "txt" }
         val code = match.groupValues[2].trim()
         if (code.isEmpty()) return null
