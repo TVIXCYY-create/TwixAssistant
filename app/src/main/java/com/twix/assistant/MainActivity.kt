@@ -389,91 +389,182 @@ class MainActivity : AppCompatActivity() {
 
         wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
-            private fun getBaseUrl(prefs: SharedPreferences): String {
-        val key = prefs.getString("api_key", "") ?: ""
+                private fun parseAndSaveKeys(rawInput: String, prefs: SharedPreferences): Pair<String, String> {
+        val clean = rawInput.trim().replace("\\s+".toRegex(), "").replace("\"", "")
+        var geminiKey = prefs.getString("api_key_gemini", "") ?: ""
+        var rgKey = prefs.getString("api_key_rg", "") ?: ""
+
+        val rgIdx = clean.indexOf("rgk-")
+        val aqIdx = clean.indexOf("AQ.")
+
+        when {
+            aqIdx != -1 && rgIdx != -1 -> {
+                if (aqIdx < rgIdx) {
+                    geminiKey = clean.substring(aqIdx, rgIdx)
+                    rgKey = clean.substring(rgIdx)
+                } else {
+                    rgKey = clean.substring(rgIdx, aqIdx)
+                    geminiKey = clean.substring(aqIdx)
+                }
+            }
+            clean.startsWith("AQ.") || clean.startsWith("AIza") -> {
+                geminiKey = clean
+                prefs.edit().putInt("provider_idx", 0).apply()
+            }
+            clean.startsWith("rgk-") -> {
+                rgKey = clean
+                prefs.edit().putInt("provider_idx", 1).apply()
+            }
+            clean.isNotEmpty() -> {
+                val provIdx = prefs.getInt("provider_idx", 0)
+                if (provIdx == 0) geminiKey = clean else rgKey = clean
+            }
+        }
+
+        val activeKey = if (prefs.getInt("provider_idx", 0) == 0) {
+            geminiKey.ifEmpty { rgKey }
+        } else {
+            rgKey.ifEmpty { geminiKey }
+        }
+
+        prefs.edit()
+            .putString("api_key_gemini", geminiKey)
+            .putString("api_key_rg", rgKey)
+            .putString("api_key", activeKey)
+            .apply()
+
+        return Pair(geminiKey, rgKey)
+    }
+
+    private fun getActiveKey(prefs: SharedPreferences): String {
         val provIdx = prefs.getInt("provider_idx", 0)
-        if (provIdx == 0 && key.startsWith("AQ.")) {
-            val b64Vertex = "aHR0cHM6Ly9nZW5lcmF0aXZlbGFuZ3VhZ2UuZ29vZ2xlYXBpcy5jb
-            
+        val gKey = prefs.getString("api_key_gemini", "") ?: ""
+        val rKey = prefs.getString("api_key_rg", "") ?: ""
+        val fallback = prefs.getString("api_key", "") ?: ""
+        return when (provIdx) {
+            0 -> gKey.ifEmpty { fallback }
+            1 -> rKey.ifEmpty { fallback }
+            else -> fallback
+        }.trim()
+    }
+
+    private fun getBaseUrl(prefs: SharedPreferences, key: String): String {
+        val provIdx = prefs.getInt("provider_idx", 0)
+        return when {
+            provIdx == 0 && key.startsWith("AQ.") ->
+                "https://googleapis.com"
+            provIdx == 0 ->
+                "https://googleapis.com"
+            provIdx == 1 || key.startsWith("rgk-") ->
+                "https://rgrouter.ru"
+            provIdx == 2 ->
+                "https://openrouter.ai"
+            else ->
+                "https://groq.com"
+        }
+    }
     private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
-        val key = prefs.getString("api_key", "") ?: ""
+        val key = getActiveKey(prefs)
         if (key.isBlank()) {
-            loadedModels.clear(); loadedModels.add("Введи ключ в Настройках"); modelAdapter.notifyDataSetChanged()
+            loadedModels.clear()
+            loadedModels.add("Введи ключ в Настройках")
+            modelAdapter.notifyDataSetChanged()
             return
         }
-        val provIdx = prefs.getInt("provider_idx", 0)
-        if (provIdx == 0 && key.startsWith("AQ.")) {
+
+        if (key.startsWith("AQ.")) {
             loadedModels.clear()
             loadedModels.addAll(listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"))
             modelAdapter.notifyDataSetChanged()
-            if (!silent) Toast.makeText(this, "Подключён ключ Vertex AI (Gemini)", Toast.LENGTH_SHORT).show()
+            val savedModel = prefs.getString("selected_model", "")
+            val selIdx = loadedModels.indexOf(savedModel).coerceAtLeast(0)
+            modelSpinner.setSelection(selIdx)
+            if (!silent) Toast.makeText(this, "Подключён Vertex AI Express (AQ...)", Toast.LENGTH_SHORT).show()
             return
         }
-        val baseUrl = getBaseUrl(prefs)
+
+        val provIdx = prefs.getInt("provider_idx", 0)
+        val baseUrl = getBaseUrl(prefs, key)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val req = if (provIdx == 0) {
-                    Request.Builder().url("${baseUrl.removeSuffix("/openai")}/models?key=$key").build()
+                val req = if (provIdx == 0 && key.startsWith("AIza")) {
+                    Request.Builder().url("https://googleapis.com").build()
                 } else {
                     Request.Builder().url("$baseUrl/models").addHeader("Authorization", "Bearer $key").build()
                 }
                 client.newCall(req).execute().use { r ->
                     val bodyStr = r.body?.string()?.trim() ?: ""
                     if (r.isSuccessful) {
-                        val arr = if (bodyStr.startsWith("[")) JSONArray(bodyStr) else JSONObject(bodyStr).optJSONArray("data") ?: JSONObject(bodyStr).optJSONArray("models") ?: JSONArray()
+                        val arr = if (bodyStr.startsWith("[")) JSONArray(bodyStr)
+                        else JSONObject(bodyStr).optJSONArray("data") ?: JSONObject(bodyStr).optJSONArray("models") ?: JSONArray()
                         val list = mutableListOf<String>()
                         for (i in 0 until arr.length()) {
                             val item = arr.optJSONObject(i)
                             val id = (item?.optString("id")?.ifEmpty { item.optString("name") } ?: arr.optString(i)).removePrefix("models/")
                             if (id.isNotEmpty()) list.add(id)
                         }
-                        val filtered = if ((provIdx == 1 || provIdx == 2) && list.any { it.contains("free") }) list.filter { it.contains("free") } else list
+                        val filtered = if ((provIdx == 1 || provIdx == 2) && list.any { it.contains("free") }) {
+                            list.filter { it.contains("free") }
+                        } else list
+
                         withContext(Dispatchers.Main) {
                             loadedModels.clear()
                             if (filtered.isEmpty()) loadedModels.add("Нет доступных моделей") else loadedModels.addAll(filtered)
                             modelAdapter.notifyDataSetChanged()
+                            val savedModel = prefs.getString("selected_model", "")
+                            val selIdx = loadedModels.indexOf(savedModel).coerceAtLeast(0)
+                            if (loadedModels.isNotEmpty()) modelSpinner.setSelection(selIdx)
                             if (!silent) Toast.makeText(this@MainActivity, "Загружено моделей: ${filtered.size}", Toast.LENGTH_SHORT).show()
                         }
                     } else if (!silent) {
-                        withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Код ${r.code}: ${bodyStr.take(120)}", Toast.LENGTH_LONG).show() }
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, "Код ${r.code}: ${bodyStr.take(120)}", Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             } catch (e: Exception) {
-                if (!silent) withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Сеть: ${e.message}", Toast.LENGTH_LONG).show() }
+                if (!silent) withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Сеть: ${e.message}", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
-
-
-    
-
     private fun askTwix(prompt: String, prefs: SharedPreferences) {
-        val key = prefs.getString("api_key", "") ?: ""
-        if (key.isBlank()) { Toast.makeText(this, "Введи API-ключ в Настройках", Toast.LENGTH_SHORT).show(); return }
-        val model = prefs.getString("selected_model", "") ?: loadedModels.firstOrNull() ?: ""
-        if (model.isBlank() || model.startsWith("Введи") || model.startsWith("Нет")) { Toast.makeText(this, "Нет активной модели по ключу", Toast.LENGTH_SHORT).show(); return }
+        val key = getActiveKey(prefs)
+        if (key.isBlank()) {
+            Toast.makeText(this, "Введи API-ключ в Настройках", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val model = prefs.getString("selected_model", "")?.takeIf { it.isNotBlank() } ?: loadedModels.firstOrNull() ?: ""
+        if (model.isBlank() || model.startsWith("Введи") || model.startsWith("Нет")) {
+            Toast.makeText(this, "Нет активной модели по ключу", Toast.LENGTH_SHORT).show()
+            return
+        }
 
         val session = ChatStore.getChats(this).find { it.id == currentChatId }
         val proj = if (session?.projectId != null) ChatStore.getProjects(this).find { it.id == session.projectId } else null
         val pBlock = if (proj != null) "\nПРОЕКТ (${proj.name}):\n${proj.rules}\n" + proj.files.joinToString("\n") { "=== ${it.name} ===\n${it.content}" } + ChatStore.getProjectSharedHistory(this, proj.id, currentChatId) else ""
         val sys = VaultManager.systemPrompt + "\n" + VaultManager.readMemoryCompact(this) + pBlock
 
-        val imgsB64 = pendingImagesB64.toList(); val imgsPaths = pendingImagePaths.toList(); val filesTxt = pendingFileTexts.joinToString("\n\n"); val docsSnapshot = pendingDocs.toList()
+        val imgsB64 = pendingImagesB64.toList()
+        val imgsPaths = pendingImagePaths.toList()
+        val filesTxt = pendingFileTexts.joinToString("\n\n")
+        val docsSnapshot = pendingDocs.toList()
         clearAttachment()
 
         val loaderView = PulseLoaderView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 84) }
         val streamTv = TextView(this).apply { setTextColor(colFrozen); textSize = 15f; setLineSpacing(6f, 1f); setPadding(0, 10, 24, 14); visibility = View.GONE }
-        messagesBox.addView(loaderView); messagesBox.addView(streamTv)
+        messagesBox.addView(loaderView)
+        messagesBox.addView(streamTv)
         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
 
-                val provIdx = prefs.getInt("provider_idx", 0)
-        val isVertex = provIdx == 0 && key.startsWith("AQ.")
-        val chatUrl = if (isVertex) {
-            "${getBaseUrl(prefs)}/$model:streamGenerateContent?alt=sse&key=$key"
-        } else if (provIdx == 0) {
-            "${getBaseUrl(prefs)}/chat/completions?key=$key"
-        } else {
-            "${getBaseUrl(prefs)}/chat/completions"
+        val provIdx = prefs.getInt("provider_idx", 0)
+        val isVertex = key.startsWith("AQ.")
+        val baseUrl = getBaseUrl(prefs, key)
+        val chatUrl = when {
+            isVertex -> "$baseUrl/$model:streamGenerateContent?alt=sse&key=$key"
+            provIdx == 0 && key.startsWith("AIza") -> "$baseUrl/chat/completions?key=$key"
+            else -> "$baseUrl/chat/completions"
         }
 
         CoroutineScope(Dispatchers.IO).launch {
@@ -508,17 +599,25 @@ class MainActivity : AppCompatActivity() {
                         if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
                     }
                     val fullPrompt = if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt
-                    val uContent: Any = if (imgsB64.isNotEmpty()) JSONArray().put(JSONObject().put("type", "text").put("text", fullPrompt)).apply { for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64"))) } else fullPrompt
+                    val uContent: Any = if (imgsB64.isNotEmpty()) {
+                        JSONArray().put(JSONObject().put("type", "text").put("text", fullPrompt)).apply {
+                            for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))
+                        }
+                    } else fullPrompt
                     msgs.put(JSONObject().put("role", "user").put("content", uContent))
-                    JSONObject().put("model", model).put("messages", msgs).put("stream", true).put("max_tokens", 8192).apply { if (!useReasoning) put("reasoning_effort", "none") }
+                    JSONObject().put("model", model).put("messages", msgs).put("stream", true).put("max_tokens", 8192).apply {
+                        if (!useReasoning) put("reasoning_effort", "none")
+                    }
                 }
 
                 val reqB = Request.Builder().url(chatUrl).post(payload.toString().toRequestBody("application/json".toMediaType()))
-                if (provIdx != 0) reqB.addHeader("Authorization", "Bearer $key")
+                if (!isVertex && !key.startsWith("AIza")) {
+                    reqB.addHeader("Authorization", "Bearer $key")
+                }
 
                 client.newCall(reqB.build()).execute().use { r ->
                     if (!r.isSuccessful) {
-                        errText = "Ошибка (${r.code}): ${r.body?.string()?.take(180)}"
+                        errText = "Ошибка (${r.code}): ${r.body?.string()?.take(220)}"
                     } else {
                         val reader = r.body?.byteStream()?.bufferedReader()
                         var line: String?
@@ -538,7 +637,10 @@ class MainActivity : AppCompatActivity() {
                                     fullAcc.append(delta)
                                     val previewNow = ArtifactPreview.stripTagsAndCode(VaultManager.cleanReply(fullAcc.toString()))
                                     withContext(Dispatchers.Main) {
-                                        if (loaderView.visibility == View.VISIBLE) { loaderView.visibility = View.GONE; streamTv.visibility = View.VISIBLE }
+                                        if (loaderView.visibility == View.VISIBLE) {
+                                            loaderView.visibility = View.GONE
+                                            streamTv.visibility = View.VISIBLE
+                                        }
                                         streamTv.text = previewNow.ifEmpty { "Генерирую..." }
                                         chatScroll.fullScroll(View.FOCUS_DOWN)
                                     }
@@ -547,10 +649,13 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-            } catch (e: Exception) { errText = "Сеть: ${e.message}" }
+            } catch (e: Exception) {
+                errText = "Сеть: ${e.message}"
+            }
 
             withContext(Dispatchers.Main) {
-                messagesBox.removeView(loaderView); messagesBox.removeView(streamTv)
+                messagesBox.removeView(loaderView)
+                messagesBox.removeView(streamTv)
                 val finalAns = fullAcc.toString()
                 if (finalAns.isNotEmpty()) {
                     ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", finalAns)
@@ -564,7 +669,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
     private fun buildObs() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(12, 12, 12, 12)
         graphView = GraphView(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(-1, -1) }
@@ -574,27 +678,70 @@ class MainActivity : AppCompatActivity() {
     private fun buildSet(prefs: SharedPreferences) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(24, 24, 24, 24)
         addView(TextView(this@MainActivity).apply { text = "Провайдер ИИ"; setTextColor(colMuted); textSize = 12f; setPadding(0, 0, 0, 8) })
+
+        val keyEd = EditText(this@MainActivity).apply {
+            hint = "Вставь ключ (AQ... или rgk-... или оба сразу)"
+            setHintTextColor(colMuted)
+            setTextColor(Color.WHITE)
+            background = glassBox(colBg, colIndigo, 18f)
+            setPadding(22, 18, 22, 18)
+            setText(getActiveKey(prefs))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 14, 0, 0) }
+        }
+
         val provSpin = Spinner(this@MainActivity).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, providers)
             setSelection(prefs.getInt("provider_idx", 0))
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) { (v as? TextView)?.setTextColor(colFrozen); prefs.edit().putInt("provider_idx", pos).apply() }
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    (v as? TextView)?.setTextColor(colFrozen)
+                    prefs.edit().putInt("provider_idx", pos).apply()
+                    val k = getActiveKey(prefs)
+                    if (k.isNotEmpty()) {
+                        keyEd.setText(k)
+                        fetchModelsFromApi(prefs, silent = true)
+                    }
+                }
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
         }
+
         addView(provSpin)
-        val keyEd = EditText(this@MainActivity).apply { hint = "Вставь API-ключ"; setHintTextColor(colMuted); setTextColor(Color.WHITE); background = glassBox(colBg, colIndigo, 18f); setPadding(22, 18, 22, 18); setText(prefs.getString("api_key", "")); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 14, 0, 0) } }
         addView(keyEd)
         addView(TextView(this@MainActivity).apply {
-            text = "Сохранить ключ и загрузить модели"; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setTextColor(colBg)
-            background = glassBox(colFrozen, colFrozen, 18f); setPadding(0, 18, 0, 18); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 16, 0, 16) }
-            setOnClickListener { prefs.edit().putString("api_key", keyEd.text.toString().trim()).apply(); fetchModelsFromApi(prefs, silent = false) }
+            text = "Сохранить ключ и загрузить модели"
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(colBg)
+            background = glassBox(colFrozen, colFrozen, 18f)
+            setPadding(0, 18, 0, 18)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 16, 0, 16) }
+            setOnClickListener {
+                val (gKey, rKey) = parseAndSaveKeys(keyEd.text.toString(), prefs)
+                provSpin.setSelection(prefs.getInt("provider_idx", 0))
+                keyEd.setText(getActiveKey(prefs))
+                val msg = when {
+                    gKey.isNotEmpty() && rKey.isNotEmpty() -> "Оба ключа сохранены (Gemini + RGRouter)"
+                    gKey.isNotEmpty() -> "Ключ Gemini сохранён"
+                    rKey.isNotEmpty() -> "Ключ RGRouter сохранён"
+                    else -> "Ключ пустой"
+                }
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                fetchModelsFromApi(prefs, silent = false)
+            }
         })
         addView(TextView(this@MainActivity).apply {
-            text = "Запустить портал поверх окон"; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = glassBox(colSapphire, colCyan, 18f); setPadding(0, 18, 0, 18)
+            text = "Запустить портал поверх окон"
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = glassBox(colSapphire, colCyan, 18f)
+            setPadding(0, 18, 0, 18)
             setOnClickListener {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101)
-                else launchPortalSafely()
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+                } else {
+                    launchPortalSafely()
+                }
             }
         })
     }
