@@ -164,7 +164,7 @@ class OverlayService : Service() {
         }, waitMs)
     }
 
-    private fun sendVoiceQuery(prompt: String) {
+        private fun sendVoiceQuery(prompt: String) {
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
         val key = prefs.getString("api_key", "") ?: ""
         if (key.isBlank()) {
@@ -176,12 +176,14 @@ class OverlayService : Service() {
         val start = prefs.getInt("model_index", 0)
 
         CoroutineScope(Dispatchers.IO).launch {
+            val webContext = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
+            val finalSys = if (webContext.isNotEmpty()) "$sys\n\n$webContext" else sys
             var ans: String? = null
             for (i in models.indices) {
                 val m = models[(start + i) % models.size]
                 try {
                     val msgs = JSONArray()
-                        .put(JSONObject().put("role", "system").put("content", sys))
+                        .put(JSONObject().put("role", "system").put("content", finalSys))
                         .put(JSONObject().put("role", "user").put("content", prompt))
                     val req = Request.Builder()
                         .url(url)
