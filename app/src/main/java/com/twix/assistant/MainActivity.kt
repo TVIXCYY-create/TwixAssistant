@@ -452,8 +452,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (pendingAttachNames.isNotEmpty()) {
-                    attachBadge.text = "📎 (${pendingAttachNames.size}): ${pendingAttachNames.joinToString(", ")}  ✕"
-                    attachBadge.visibility = View.VISIBLE
+                     attachBadge.text = "📎 (${pendingAttachNames.size}): ${pendingAttachNames.joinToString(", ")}  ✕"
+                     attachBadge.visibility = View.VISIBLE
                 }
             }
         }
