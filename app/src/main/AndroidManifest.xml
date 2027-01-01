@@ -26,4 +26,8 @@
             android:exported="false"
             android:foregroundServiceType="specialUse" />
     </application>
+        <queries>
+        <package android:name="md.obsidian" />
+    </queries>
+    
 </manifest>
