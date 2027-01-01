@@ -193,7 +193,7 @@ class OverlayService : Service() {
 
             if (ans == null && aqKey.startsWith("AQ.")) {
                 try {
-                    val vertexUrl = "https://googleapis.com" + "/v1beta1/publishers/google/models/gemini-2.5-flash:generateContent?key=$aqKey"
+                    val vertexUrl = "https://aiplatform.googleapis.com" + "/v1beta1/publishers/google/models/gemini-2.5-flash:generateContent?key=$aqKey"
                     val contents = JSONArray().put(
                         JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))
                     )
