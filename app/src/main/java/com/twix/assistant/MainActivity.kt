@@ -1,4 +1,4 @@
- package com.twix.assistant
+package com.twix.assistant
 
 import android.app.AlertDialog
 import android.content.*
@@ -43,7 +43,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerContent: LinearLayout
     private lateinit var messagesBox: LinearLayout
     private lateinit var chatScroll: ScrollView
-    private lateinit var obsList: TextView
+    private lateinit var graphView: GraphView
     private lateinit var attachBadge: TextView
     private lateinit var headerTitle: TextView
 
@@ -52,19 +52,11 @@ class MainActivity : AppCompatActivity() {
     private val pendingImagesB64 = mutableListOf<String>()
     private val pendingImagePaths = mutableListOf<String>()
     private val pendingFileTexts = mutableListOf<String>()
+    private val pendingDocs = mutableListOf<VaultManager.AttachedDoc>()
     private val pendingAttachNames = mutableListOf<String>()
     private var lastUserImagePaths = emptyList<String>()
 
     private val client = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
-
-    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            getSharedPreferences("twix_prefs", MODE_PRIVATE).edit().putString("obsidian_uri", uri.toString()).apply()
-            refreshObsidian()
-        }
-    }
-
     private val pickAttachments = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             if (activeProjectForFile != null) {
@@ -87,17 +79,23 @@ class MainActivity : AppCompatActivity() {
                         contentResolver.openInputStream(uri)?.use { s ->
                             val bmp = BitmapFactory.decodeStream(s)
                             if (bmp != null) {
-                                val out = ByteArrayOutputStream()
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                                val bytes = out.toByteArray()
-                                pendingImagesB64.add(Base64.encodeToString(bytes, Base64.NO_WRAP))
-                                val f = File(imgDir, UUID.randomUUID().toString() + ".jpg").apply { writeBytes(bytes) }
+                                val origOut = ByteArrayOutputStream()
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 90, origOut)
+                                val f = File(imgDir, UUID.randomUUID().toString() + ".jpg").apply { writeBytes(origOut.toByteArray()) }
                                 pendingImagePaths.add(f.absolutePath)
+
+                                val maxSide = 1024f
+                                val scale = minOf(maxSide / bmp.width, maxSide / bmp.height, 1f)
+                                val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
+                                val apiOut = ByteArrayOutputStream()
+                                scaled.compress(Bitmap.CompressFormat.JPEG, 75, apiOut)
+                                pendingImagesB64.add(Base64.encodeToString(apiOut.toByteArray(), Base64.NO_WRAP))
                             }
                         }
                     } else {
                         val txt = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(12000) } ?: ""
-                        pendingFileTexts.add("Файл (" + name + "):\n" + txt)
+                        pendingFileTexts.add("Файл ($name):\n$txt")
+                        pendingDocs.add(VaultManager.AttachedDoc(name, txt))
                     }
                 }
                 if (pendingAttachNames.isNotEmpty()) {
@@ -107,7 +105,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-   override fun onCreate(savedInstanceState: Bundle?) {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
         drawer = DrawerLayout(this)
@@ -144,7 +143,6 @@ class MainActivity : AppCompatActivity() {
         val first = if (chats.isEmpty()) ChatStore.createChat(this, null) else chats.first()
         loadChat(first.id, prefs)
     }
-
     private fun refreshDrawer() {
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
         drawerContent.removeAllViews()
@@ -160,6 +158,7 @@ class MainActivity : AppCompatActivity() {
             drawerContent.addView(TextView(this).apply { text = "💬 " + tag + c.title; setTextColor(if (c.id == currentChatId) accentGreen else Color.WHITE); textSize = 14f; setPadding(12, 14, 12, 14); setOnClickListener { loadChat(c.id, prefs); drawer.closeDrawer(Gravity.START) } })
         }
     }
+
     private fun showCreateProjectDialog(prefs: SharedPreferences) {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 24, 40, 10) }
         val nameEd = EditText(this).apply { hint = "Название проекта" }
@@ -183,7 +182,6 @@ class MainActivity : AppCompatActivity() {
         box.addView(rulesEd); box.addView(filesTv); box.addView(addFileBtn); box.addView(newChatBtn)
         AlertDialog.Builder(this).setTitle("Проект: " + proj.name).setView(box).setPositiveButton("Сохранить") { _, _ -> ChatStore.updateProject(this, proj.id, rulesEd.text.toString()) }.setNegativeButton("Закрыть", null).show()
     }
-
     private fun loadChat(chatId: String, prefs: SharedPreferences) {
         currentChatId = chatId; messagesBox.removeAllViews(); lastUserImagePaths = emptyList()
         val session = ChatStore.getChats(this).find { it.id == chatId } ?: return
@@ -195,9 +193,10 @@ class MainActivity : AppCompatActivity() {
             val imgs = mutableListOf<String>()
             if (imgsArr != null) for (j in 0 until imgsArr.length()) imgs.add(imgsArr.getString(j))
             if (m.getString("role") == "user") { lastUserImagePaths = imgs; addUserBubble(m.getString("text"), imgs) }
-            else addBotBubble(m.getString("text"), prefs, lastUserImagePaths)
+            else addBotBubble(m.getString("text"), prefs)
         }
     }
+
     private fun buildChat(prefs: SharedPreferences) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         chatScroll = ScrollView(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
@@ -230,7 +229,7 @@ class MainActivity : AppCompatActivity() {
         return name
     }
 
-    private fun clearAttachment() { pendingImagesB64.clear(); pendingImagePaths.clear(); pendingFileTexts.clear(); pendingAttachNames.clear(); attachBadge.visibility = View.GONE }
+    private fun clearAttachment() { pendingImagesB64.clear(); pendingImagePaths.clear(); pendingFileTexts.clear(); pendingDocs.clear(); pendingAttachNames.clear(); attachBadge.visibility = View.GONE }
 
     private fun addUserBubble(text: String, imagePaths: List<String> = emptyList()) {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END; setPadding(64, 8, 0, 8) }
@@ -243,20 +242,12 @@ class MainActivity : AppCompatActivity() {
         if (text.isNotEmpty()) bubble.addView(TextView(this).apply { this.text = text; setTextColor(Color.WHITE); textSize = 15f })
         wrap.addView(bubble); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
-    private fun addBotBubble(rawReply: String, prefs: SharedPreferences, attachedImages: List<String> = emptyList()) {
+    private fun addBotBubble(rawReply: String, prefs: SharedPreferences) {
         val cleanText = VaultManager.cleanReply(rawReply)
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 10, 36, 14) }
         val tv = TextView(this).apply { text = cleanText; setTextColor(Color.parseColor("#ECECF1")); textSize = 15f; setLineSpacing(6f, 1f) }
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 12, 0, 0) }
         actions.addView(TextView(this).apply { text = "Копировать"; textSize = 12f; setTextColor(textMuted); setPadding(0, 6, 28, 6); setOnClickListener { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Twix", cleanText)); Toast.makeText(this@MainActivity, "Скопировано", Toast.LENGTH_SHORT).show() } })
-        actions.addView(TextView(this).apply {
-            text = "+ В Obsidian"; textSize = 12f; setTextColor(accentGreen); setPadding(0, 6, 24, 6)
-            setOnClickListener {
-                val u = prefs.getString("obsidian_uri", null)
-                if (u != null) { Toast.makeText(this@MainActivity, VaultManager.saveSmartCard(this@MainActivity, u, rawReply, attachedImages), Toast.LENGTH_LONG).show(); refreshObsidian() }
-                else Toast.makeText(this@MainActivity, "Сначала выбери папку во вкладке Obsidian", Toast.LENGTH_SHORT).show()
-            }
-        })
         wrap.addView(tv); wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
@@ -265,8 +256,10 @@ class MainActivity : AppCompatActivity() {
         val session = ChatStore.getChats(this).find { it.id == currentChatId }
         val proj = if (session?.projectId != null) ChatStore.getProjects(this).find { it.id == session.projectId } else null
         val pBlock = if (proj != null) "\n\nПРОЕКТ (" + proj.name + "):\n" + proj.rules + "\n" + proj.files.joinToString("\n") { "=== " + it.name + " ===\n" + it.content } else ""
-        val sys = VaultManager.systemPrompt + "\n\nПАМЯТЬ:\n" + VaultManager.readMemory(this, prefs.getString("obsidian_uri", null)) + pBlock
-        val start = prefs.getInt("model_index", 0); val imgsB64 = pendingImagesB64.toList(); val imgsPaths = pendingImagePaths.toList(); val filesTxt = pendingFileTexts.joinToString("\n\n"); clearAttachment()
+        val sys = VaultManager.systemPrompt + "\n\nПАМЯТЬ:\n" + VaultManager.readMemory(this) + pBlock
+        val start = prefs.getInt("model_index", 0)
+        val imgsB64 = pendingImagesB64.toList(); val imgsPaths = pendingImagePaths.toList(); val filesTxt = pendingFileTexts.joinToString("\n\n"); val docsSnapshot = pendingDocs.toList()
+        clearAttachment()
         CoroutineScope(Dispatchers.IO).launch {
             var ans: String? = null
             for (i in models.indices) {
@@ -284,18 +277,20 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {}
             }
             withContext(Dispatchers.Main) {
-                if (ans != null) { ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", ans!!); addBotBubble(ans!!, prefs, imgsPaths) }
-                else addBotBubble("Ошибка связи с моделью.", prefs)
+                if (ans != null) {
+                    ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", ans!!)
+                    addBotBubble(ans!!, prefs)
+                    val saved = VaultManager.autoUpsertNode(this@MainActivity, ans!!, imgsPaths, docsSnapshot)
+                    if (saved != null) Toast.makeText(this@MainActivity, saved, Toast.LENGTH_SHORT).show()
+                } else addBotBubble("Ошибка связи с моделью.", prefs)
             }
         }
     }
 
     private fun buildObs() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; background = roundBox(bgSurface, 28f); setPadding(24, 24, 24, 24)
-        val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(TextView(this@MainActivity).apply { text = "Папка Vault"; gravity = Gravity.CENTER; textSize = 13f; setTextColor(bgMain); background = roundBox(accentGreen, 20f); setPadding(0, 18, 0, 18); layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, 10, 0) }; setOnClickListener { pickFolder.launch(null) } })
-        row.addView(TextView(this@MainActivity).apply { text = "Открыть Obsidian"; gravity = Gravity.CENTER; textSize = 13f; setTextColor(Color.WHITE); background = roundBox(bgUserBubble, 20f); setPadding(0, 18, 0, 18); layoutParams = LinearLayout.LayoutParams(0, -2, 1f); setOnClickListener { packageManager.getLaunchIntentForPackage("md.obsidian")?.let { startActivity(it) } } })
-        addView(row); obsList = TextView(this@MainActivity).apply { text = "Выбери папку Vault."; setTextColor(Color.WHITE); textSize = 14f; setPadding(0, 20, 0, 0) }; addView(ScrollView(this@MainActivity).apply { addView(obsList) })
+        orientation = LinearLayout.VERTICAL; background = roundBox(bgSurface, 28f); setPadding(16, 16, 16, 16)
+        graphView = GraphView(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(-1, -1) }
+        addView(graphView)
     }
 
     private fun buildSet(prefs: SharedPreferences) = LinearLayout(this).apply {
@@ -306,6 +301,6 @@ class MainActivity : AppCompatActivity() {
         addView(TextView(this@MainActivity).apply { text = "Запустить кружочек поверх окон"; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = roundBox(bgUserBubble, 20f); setPadding(0, 20, 0, 20); setOnClickListener { if (!Settings.canDrawOverlays(this@MainActivity)) startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))) else startForegroundService(Intent(this@MainActivity, OverlayService::class.java)) } })
     }
 
-    private fun refreshObsidian() { val u = getSharedPreferences("twix_prefs", MODE_PRIVATE).getString("obsidian_uri", null) ?: return; obsList.text = VaultManager.getTreeSummary(this, u) }
+    private fun refreshObsidian() { if (::graphView.isInitialized) graphView.reload() }
     private fun roundBox(fill: Int, radius: Float) = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; cornerRadius = radius; setColor(fill) }
 }
