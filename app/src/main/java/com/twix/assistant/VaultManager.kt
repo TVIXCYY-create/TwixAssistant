@@ -284,4 +284,4 @@ object VaultManager {
            - Удаление: [DEL_MEM: Точное название]
     """.trimIndent()
 
-
+}
