@@ -1,4 +1,4 @@
-    package com.twix.assistant
+package com.twix.assistant
 
 import android.animation.ValueAnimator
 import android.app.*
@@ -142,10 +142,8 @@ class OverlayService : Service() {
             scheduleBackgroundListen(600L)
         }
     }
-
     private fun scheduleBackgroundListen(delayMs: Long) {
         if (!isServiceAlive) return
-        mainHandler.removeCallbacksAndMessages("bg_listen")
         mainHandler.postDelayed({
             if (!isServiceAlive || isSpeaking || activeQueryMode) {
                 if (isServiceAlive && !activeQueryMode) scheduleBackgroundListen(800L)
@@ -212,6 +210,13 @@ class OverlayService : Service() {
             scheduleBackgroundListen(400L)
         }, waitMs)
     }
+
+    private fun isScreenRequest(q: String): Boolean {
+        val l = q.lowercase()
+        val keys = listOf("экран", "нажми", "кликни", "открой", "листай", "пролистай", "свайп", "назад", "домой", "что тут", "что здесь", "посмотри", "видишь")
+        return keys.any { l.contains(it) }
+    }
+
     private fun sendVoiceQuery(prompt: String) {
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
         val gKey = (prefs.getString("key_prov_0", "") ?: "").trim()
@@ -222,7 +227,21 @@ class OverlayService : Service() {
             return
         }
 
-        val sys = VaultManager.systemPrompt + "\nОтвечай коротко и по делу, так как ответ будет зачитан голосом.\nПАМЯТЬ:\n" + VaultManager.readMemoryCompact(this)
+        val acc = TwixAccessibilityService.instance
+        val screenInfo = if (isScreenRequest(prompt)) {
+            if (acc != null) {
+                "\n\nСОДЕРЖИМОЕ ТЕКУЩЕГО ЭКРАНА ПЛАНШЕТА:\n${acc.dumpScreenElements()}\n" +
+                "Если тебя просят нажать, открыть, пролистать или вернуться назад — ответь коротко голосом и добавь в конце ОДНУ команду:\n" +
+                "[TAP: X, Y] — чтобы нажать по координатам\n" +
+                "[SWIPE: вниз] (или вверх/влево/вправо) — чтобы пролистать\n" +
+                "[BACK] — кнопка Назад\n" +
+                "[HOME] — на рабочий стол"
+            } else {
+                "\n\n(Примечание: служба управления экраном выключена. Скажи хозяйке, чтобы включила «Твикс» в Настройках -> Специальные возможности)."
+            }
+        } else ""
+
+        val sys = VaultManager.systemPrompt + "\nОтвечай коротко и по делу, так как ответ будет зачитан голосом.\nПАМЯТЬ:\n" + VaultManager.readMemoryCompact(this) + screenInfo
         val start = prefs.getInt("model_index", 0)
 
         CoroutineScope(Dispatchers.IO).launch {
@@ -275,8 +294,26 @@ class OverlayService : Service() {
 
             withContext(Dispatchers.Main) {
                 if (ans != null) {
-                    VaultManager.autoUpsertNode(this@OverlayService, ans!!)
-                    val replyClean = VaultManager.cleanReply(ans!!)
+                    val raw = ans!!
+                    Regex("\\[TAP:\\s*(\\d+)\\s*,\\s*(\\d+)\\]").find(raw)?.let { m ->
+                        val tx = m.groupValues[1].toFloatOrNull()
+                        val ty = m.groupValues[2].toFloatOrNull()
+                        if (tx != null && ty != null) TwixAccessibilityService.instance?.clickAt(tx, ty)
+                    }
+                    Regex("\\[SWIPE:\\s*([^\\]]+)\\]").find(raw)?.let { m ->
+                        TwixAccessibilityService.instance?.swipeDirection(m.groupValues[1].trim())
+                    }
+                    if (raw.contains("[BACK]")) TwixAccessibilityService.instance?.goBack()
+                    if (raw.contains("[HOME]")) TwixAccessibilityService.instance?.goHome()
+
+                    val noCmd = raw
+                        .replace(Regex("\\[TAP:[^\\]]+\\]"), "")
+                        .replace(Regex("\\[SWIPE:[^\\]]+\\]"), "")
+                        .replace("[BACK]", "")
+                        .replace("[HOME]", "")
+                        .trim()
+                    VaultManager.autoUpsertNode(this@OverlayService, noCmd)
+                    val replyClean = VaultManager.cleanReply(noCmd)
                     Toast.makeText(this@OverlayService, replyClean, Toast.LENGTH_LONG).show()
                     speakText(replyClean)
                 } else {
@@ -285,7 +322,6 @@ class OverlayService : Service() {
             }
         }
     }
-
     private fun createFloatingPortal() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         portalView = PixelPortalView(this)
@@ -406,4 +442,3 @@ class OverlayService : Service() {
         }
     }
 }
-
