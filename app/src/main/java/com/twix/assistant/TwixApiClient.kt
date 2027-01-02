@@ -128,7 +128,7 @@ object TwixApiClient {
             } catch (_: Exception) {}
             return@withContext (geminiDefaultModels + fetched).distinct()
         }
-        try {
+                try {
             val reqB = Request.Builder().url(baseUrl + "/models")
             if (key.isNotEmpty()) reqB.addHeader("Authorization", "Bearer " + key)
             client.newCall(reqB.build()).execute().use { r ->
@@ -166,7 +166,7 @@ object TwixApiClient {
         val chatUrl = if (provIdx == 0 && key.startsWith("AIza")) baseUrl + "/chat/completions?key=" + key else baseUrl + "/chat/completions"
 
         val proj = if (session?.projectId != null) ChatStore.getProjects(ctx).find { it.id == session.projectId } else null
-        val pBlock = if (proj != null) {
+        val pBlock = if (proj != null && session != null) {
             "\nПРОЕКТ (" + proj.name + "):\n" + proj.rules + "\n" +
                 proj.files.joinToString("\n") { "=== " + it.name + " ===\n" + it.content } +
                 ChatStore.getProjectSharedHistory(ctx, proj.id, session.id)
@@ -257,3 +257,4 @@ object TwixApiClient {
         return@withContext fullAcc.toString().ifEmpty { errText.ifEmpty { "Пустой ответ от модели." } }
     }
 }
+
