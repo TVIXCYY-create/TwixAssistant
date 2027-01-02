@@ -12,6 +12,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -33,12 +34,13 @@ object TwixApiClient {
         .build()
 
     fun getKeyForProvider(prefs: SharedPreferences, provIdx: Int): String {
-        val specific = prefs.getString("key_prov_" + provIdx, "") ?: ""
-        if (specific.isNotEmpty()) return specific.trim()
-        val legacy = prefs.getString("api_key", "") ?: ""
+        val raw = prefs.getString("key_prov_" + provIdx, "") ?: ""
+        val cleaned = raw.replace(Regex("[\\s\"']+"), "")
+        if (cleaned.isNotEmpty()) return cleaned
+        val legacy = (prefs.getString("api_key", "") ?: "").replace(Regex("[\\s\"']+"), "")
         return when {
-            provIdx == 0 && (legacy.startsWith("AQ.") || legacy.startsWith("AIza")) -> legacy.trim()
-            provIdx == 1 && legacy.startsWith("rgk-") -> legacy.trim()
+            provIdx == 0 && (legacy.startsWith("AIza") || legacy.startsWith("AQ.")) -> legacy
+            provIdx == 1 && legacy.startsWith("rgk-") -> legacy
             else -> ""
         }
     }
@@ -64,6 +66,7 @@ object TwixApiClient {
         val hasWeb = listOf("сайт", "лендинг", "веб-страниц", "веб-приложен", "интернет-магазин", "портфолио").any { low.contains(it) }
         return hasCreate && hasWeb
     }
+
     fun resolveVisionModel(currentModel: String, loadedModels: List<String>, provIdx: Int): String {
         if (provIdx == 0) return currentModel
         val low = currentModel.lowercase()
@@ -114,7 +117,16 @@ object TwixApiClient {
                 if (!key.startsWith("AIza")) reqB.addHeader("Authorization", "Bearer " + key)
                 client.newCall(reqB.build()).execute().use { r ->
                     val raw = r.body?.string() ?: ""
-                    if (!r.isSuccessful) return@withContext listOf("Ошибка ключа (" + r.code + ")")
+                    if (!r.isSuccessful) {
+                        val googleMsg = try { JSONObject(raw).optJSONObject("error")?.optString("message", "") ?: "" } catch (_: Exception) { "" }
+                        val reason = when {
+                            googleMsg.contains("location", true) -> "Включи VPN (регион)"
+                            googleMsg.contains("API key not valid", true) -> "Неверный ключ AIza..."
+                            googleMsg.isNotEmpty() -> googleMsg.take(38)
+                            else -> "Код " + r.code
+                        }
+                        return@withContext listOf("Google: " + reason)
+                    }
                     val arr = JSONObject(raw).optJSONArray("models") ?: JSONArray()
                     val valid = mutableListOf<String>()
                     for (i in 0 until arr.length()) {
@@ -129,7 +141,7 @@ object TwixApiClient {
                     return@withContext if (sorted.isEmpty()) listOf("Нет доступных моделей") else sorted
                 }
             } catch (e: Exception) {
-                return@withContext listOf("Ошибка сети: " + (e.message ?: ""))
+                return@withContext listOf("Сеть: " + (e.message ?: "нет связи").take(28))
             }
         }
 
@@ -153,7 +165,7 @@ object TwixApiClient {
         } catch (_: Exception) {}
         return@withContext listOf("Ошибка загрузки")
     }
-    suspend fun generateHighResImage(ctx: Context, prefs: SharedPreferences, prompt: String, seed: Int): String? = withContext(Dispatchers.IO) {
+        suspend fun generateHighResImage(ctx: Context, prefs: SharedPreferences, prompt: String, seed: Int): String? = withContext(Dispatchers.IO) {
         val gKey = getKeyForProvider(prefs, 0)
         val gBase = getBaseUrl(prefs, 0)
         val outDir = File(ctx.filesDir, "gen_images").apply { if (!exists()) mkdirs() }
@@ -204,17 +216,25 @@ object TwixApiClient {
             }
         }
 
-        try {
-            val fallbackUrl = ArtifactPreview.buildGenImageUrl(prompt, seed, prefs.getString("img_engine", "flux") ?: "flux")
-            client.newCall(Request.Builder().url(fallbackUrl).build()).execute().use { r ->
-                val bytes = r.body?.bytes()
-                if (r.isSuccessful && bytes != null && bytes.size > 4000) {
-                    val file = File(outDir, "twix_" + UUID.randomUUID() + ".png")
-                    file.writeBytes(bytes)
-                    return@withContext file.absolutePath
+        val enc = URLEncoder.encode(prompt, "UTF-8")
+        val s = (System.currentTimeMillis() % 100000).toInt() + seed * 997
+        val urls = listOf(
+            "https://image.pollinations" + ".ai/prompt/" + enc + "?width=1024&height=1024&model=turbo&nologo=true&seed=" + s,
+            "https://image.pollinations" + ".ai/prompt/" + enc + "?width=768&height=768&model=flux&nologo=true&seed=" + (s + 13)
+        )
+        for (u in urls) {
+            try {
+                val req = Request.Builder().url(u).header("User-Agent", "Mozilla/5.0").build()
+                client.newCall(req).execute().use { r ->
+                    val bytes = r.body?.bytes()
+                    if (r.isSuccessful && bytes != null && bytes.size > 15000) {
+                        val file = File(outDir, "twix_" + UUID.randomUUID() + ".png")
+                        file.writeBytes(bytes)
+                        return@withContext file.absolutePath
+                    }
                 }
-            }
-        } catch (_: Exception) {}
+            } catch (_: Exception) {}
+        }
         return@withContext null
     }
     private suspend fun callSingleModel(
@@ -358,7 +378,7 @@ object TwixApiClient {
             if (t.isNotBlank()) cleanHist.put(JSONObject().put("role", item.getString("role")).put("text", t))
         }
 
-        val candidates = (listOf(model) + loadedModels.filter { !it.startsWith("Ошибка") && !it.startsWith("Введи") && !it.startsWith("Нет") }).distinct().take(4)
+        val candidates = (listOf(model) + loadedModels.filter { !it.startsWith("Ошибка") && !it.startsWith("Введи") && !it.startsWith("Нет") && !it.startsWith("Google:") && !it.startsWith("Сеть:") }).distinct().take(4)
 
         if (isWebsiteCreationRequest(prompt)) {
             val siteName = prompt.take(28).ifEmpty { "Веб-сайт" }
@@ -418,5 +438,6 @@ object TwixApiClient {
         return@withContext lastErr.ifEmpty { "Модель не вернула ответ." }
     }
 }
+
 
 
