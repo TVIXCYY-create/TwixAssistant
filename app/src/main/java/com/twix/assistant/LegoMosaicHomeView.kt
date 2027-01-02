@@ -360,7 +360,7 @@ class LegoMosaicHomeView(
                             canvas.drawRect(bx, by, bx + pxSize, by + pxSize, blockPaint)
                             if ((r + c) % 3 == 0) {
                                 asciiPaint.color = Color.parseColor("#07240F")
-                                asciiPaint.drawText(asciiChars[(r + c + li + (phase * 2).toInt()) % asciiChars.size], bx + pxSize * 0.5f, by + pxSize * 0.78f, asciiPaint)
+                                canvas.drawText(asciiChars[(r + c + li + (phase * 2).toInt()) % asciiChars.size], bx + pxSize * 0.5f, by + pxSize * 0.78f, asciiPaint)
                             }
                         } else if ((r + c) % 2 == 0) {
                             asciiPaint.color = Color.argb((150 * letterReveal).toInt(), 217, 252, 237)
