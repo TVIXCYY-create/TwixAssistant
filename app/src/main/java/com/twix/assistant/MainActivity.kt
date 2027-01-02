@@ -543,7 +543,23 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 errText = "Сеть: ${e.message}"
+            
+            withContext(Dispatchers.Main) {
+                messagesBox.removeView(loaderView)
+                messagesBox.removeView(streamTv)
+                val finalAns = fullAcc.toString()
+                if (finalAns.isNotEmpty()) {
+                    ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", finalAns)
+                    loadChat(currentChatId, prefs)
+                    val saved = VaultManager.autoUpsertNode(this@MainActivity, finalAns, imgsPaths, docsSnapshot)
+                    if (saved != null) Toast.makeText(this@MainActivity, saved, Toast.LENGTH_SHORT).show()
+                } else {
+                    ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", errText.ifEmpty { "Пустой ответ от модели." })
+                    loadChat(currentChatId, prefs)
+                }
             }
+        }
+    }
 
     private fun buildObs() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(12, 12, 12, 12)
