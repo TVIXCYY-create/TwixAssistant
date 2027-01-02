@@ -20,7 +20,8 @@ object ArtifactPreview {
         val code: String,
         val isInteractive: Boolean,
         val is3D: Boolean,
-        val isMeshFile: Boolean = false
+        val isMeshFile: Boolean = false,
+        val kindBadge: String = "FILE"
     )
 
     fun extractCodeBlocks(text: String): List<CodeBlock> {
@@ -37,8 +38,8 @@ object ArtifactPreview {
         } else {
             val openMatch = Regex("```([a-zA-Z0-9_.-]*)\\s*\\n(.*)\$", RegexOption.DOT_MATCHES_ALL).find(text)
             if (openMatch != null) {
-                val rawTag = openMatch.groupValues[1].trim()
-                val code = openMatch.groupValues[2].trim()
+                val rawTag = openMatch.groupValues.trim()
+                val code = openMatch.groupValues.trim()
                 if (code.length > 15) list.add(buildBlock(rawTag, code, 0))
             }
         }
@@ -47,7 +48,7 @@ object ArtifactPreview {
 
     fun extractImagePrompts(text: String): List<String> {
         return Regex("\\[IMG:\\s*([^\\]]+)\\]").findAll(text)
-            .map { it.groupValues[1].trim() }
+            .map { it.groupValues.trim() }
             .filter { it.isNotEmpty() }
             .toList()
     }
@@ -62,23 +63,44 @@ object ArtifactPreview {
     private fun buildBlock(rawTag: String, code: String, idx: Int): CodeBlock {
         val hasDot = rawTag.contains(".")
         val lang = if (hasDot) rawTag.substringAfterLast(".").lowercase() else rawTag.lowercase().ifEmpty { "txt" }
+        val low = code.lowercase()
+
         val isMesh = lang == "obj" || lang == "stl" || (code.lines().take(15).any { it.startsWith("v ") || it.startsWith("solid ") })
-        val is3D = isMesh || code.contains("THREE.", ignoreCase = true) || code.contains("three.min.js", ignoreCase = true)
-        val isInteractive = is3D || lang == "html" || lang == "htm" || lang == "svg" ||
-            code.contains("<!doctype html", ignoreCase = true) || code.contains("<html", ignoreCase = true)
+        val is3D = isMesh || low.contains("three.") || low.contains("three.min.js")
+        val isSvg = lang == "svg" || (low.trimStart().startsWith("<svg") && !low.contains("<html"))
+        val isInteractive = is3D || isSvg || lang == "html" || lang == "htm" ||
+            low.contains("<!doctype html") || low.contains("<html")
+
+        val kind = when {
+            isMesh -> "3D // NOMAD OBJ"
+            is3D -> "3D // SCENE"
+            low.contains("opentype") || low.contains("@font-face") -> "FONT // STUDIO"
+            low.contains("slide") && (low.contains("next") || low.contains("prev") || low.contains("swiper")) -> "DECK // СЛАЙДЫ"
+            low.contains("chart") || low.contains("bar") && low.contains("canvas") -> "DATA // ГРАФИК"
+            low.contains("quiz") || low.contains("вопрос") && low.contains("балл") -> "QUIZ // ТЕСТ"
+            low.contains("requestanimationframe") || low.contains("score") || low.contains("game") -> "GAME // ИГРА"
+            isSvg || low.contains("poster") || low.contains("постер") -> "ART // ПОСТЕР"
+            isInteractive -> "WEB // САЙТ"
+            else -> "CODE // ФАЙЛ"
+        }
+
         val ext = when {
             isMesh && !hasDot -> "obj"
+            isSvg && !hasDot -> "svg"
             isInteractive && !hasDot -> "html"
             lang.isNotEmpty() -> lang
             else -> "txt"
         }
-        val fileName = when {
-            hasDot -> rawTag
-            isMesh -> "nomad_model_\${idx + 1}.obj"
-            is3D -> "scene_3d_\${idx + 1}.html"
-            else -> "twix_file_idx + 1.ext"
+
+        val prefix = when {
+            isMesh -> "nomad_model"
+            is3D -> "scene_3d"
+            isSvg -> "artwork"
+            isInteractive -> "twix_app"
+            else -> "twix_file"
         }
-        return CodeBlock(ext, fileName, code, isInteractive, is3D, isMesh)
+        val fileName = if (hasDot) rawTag else "\${prefix}_idx + 1.ext"
+        return CodeBlock(ext, fileName, code, isInteractive, is3D, isMesh, kind)
     }
 
     fun stripTagsAndCode(text: String): String {
@@ -88,7 +110,6 @@ object ArtifactPreview {
             .replace(Regex("\\[IMG:[^\\]]+\\]"), "")
             .trim()
     }
-
     private fun wrapObjInNomadViewerHtml(objData: String): String {
         val escaped = objData.replace("\\", "\\\\").replace("`", "\\`").replace("\$", "\\\$")
         val cdn = "cdnjs.cloudflare" + ".com"
@@ -135,9 +156,22 @@ object ArtifactPreview {
             </script></body></html>
         """.trimIndent()
     }
+
+    private fun wrapHtmlForPreview(code: String): String {
+        if (code.contains("<html", ignoreCase = true)) return code
+        return """
+            <!DOCTYPE html><html><head>
+            <meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=5'>
+            <style>
+            html,body{margin:0;padding:0;min-height:100%;background:#05080D;color:#D9FCED;display:flex;align-items:center;justify-content:center;font-family:sans-serif;}
+            svg{max-width:100%;max-height:92vh;width:auto;height:auto;display:block;}
+            </style>
+            </head><body>$code</body></html>
+        """.trimIndent()
+    }
     fun openWindow(ctx: Context, block: CodeBlock, onSaveToDevice: ((CodeBlock) -> Unit)? = null) {
         val dm = ctx.resources.displayMetrics
-        val halfHeight = (dm.heightPixels * 0.52).toInt()
+        val halfHeight = (dm.heightPixels * 0.54).toInt()
         var isFullScreen = false
 
         val dialog = Dialog(ctx)
@@ -145,38 +179,34 @@ object ArtifactPreview {
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0A0F1D"))
-            setPadding(20, 16, 20, 16)
+            setBackgroundColor(Color.parseColor("#080D18"))
+            setPadding(18, 14, 18, 14)
         }
 
         val headerRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(4, 0, 4, 10)
-        }
-        val titleIcon = when {
-            block.is3D -> "🧊"
-            block.isInteractive -> "🌐"
-            else -> "📄"
+            setPadding(4, 0, 4, 8)
         }
         val titleTv = TextView(ctx).apply {
-            text = "$titleIcon  ${block.fileName}"
-            setTextColor(Color.WHITE)
-            typeface = Typeface.DEFAULT_BOLD
-            textSize = 15f
+            text = "[${block.kindBadge}]  ${block.fileName}"
+            setTextColor(Color.parseColor("#D9FCED"))
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
         val expandBtn = TextView(ctx).apply {
-            text = "⤢ Весь экран"
-            setTextColor(Color.parseColor("#09BBC8"))
-            textSize = 12f
-            setPadding(16, 8, 16, 8)
+            text = "⤢ ВЕСЬ ЭКРАН"
+            setTextColor(Color.parseColor("#FF5E1A"))
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setPadding(14, 8, 14, 8)
         }
         val closeBtn = TextView(ctx).apply {
             text = "✕"
-            setTextColor(Color.parseColor("#8FA3BF"))
+            setTextColor(Color.parseColor("#7D94B0"))
             textSize = 18f
-            setPadding(16, 4, 8, 4)
+            setPadding(14, 4, 6, 4)
             setOnClickListener { dialog.dismiss() }
         }
         headerRow.addView(titleTv)
@@ -193,18 +223,17 @@ object ArtifactPreview {
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
+                    allowFileAccess = true
                     useWideViewPort = true
                     loadWithOverviewMode = true
+                    builtInZoomControls = true
+                    displayZoomControls = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 }
                 webViewClient = WebViewClient()
                 webChromeClient = WebChromeClient()
                 layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
-                val html = when {
-                    block.isMeshFile -> wrapObjInNomadViewerHtml(block.code)
-                    block.code.contains("<html", ignoreCase = true) -> block.code
-                    else -> "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head><body style='margin:0;background:#05070E;color:#D9FCED'>${block.code}</body></html>"
-                }
+                val html = if (block.isMeshFile) wrapObjInNomadViewerHtml(block.code) else wrapHtmlForPreview(block.code)
                 loadDataWithBaseURL("https://localhost/", html, "text/html", "UTF-8", null)
             }
         } else null
@@ -225,22 +254,25 @@ object ArtifactPreview {
         fun makeChip(label: String, bgHex: String = "#1B2440", onClick: () -> Unit) = TextView(ctx).apply {
             text = label
             setTextColor(Color.WHITE)
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
             setBackgroundColor(Color.parseColor(bgHex))
-            setPadding(22, 12, 22, 12)
+            setPadding(20, 12, 20, 12)
             layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, 10, 0) }
             setOnClickListener { onClick() }
         }
 
         if (block.is3D) {
-            btnRow.addView(makeChip("🎨 В Nomad Sculpt", "#405FFA") {
+            btnRow.addView(makeChip("🎨 В NOMAD SCULPT", "#405FFA") {
                 openInNomadSculpt(ctx, block)
             })
         }
 
         if (webView != null) {
-            btnRow.addView(makeChip("👁 Вид / Код") {
+            btnRow.addView(makeChip("↻ ПЕРЕЗАПУСК", "#2E2A54") {
+                webView.reload()
+            })
+            btnRow.addView(makeChip("👁 ВИД / КОД") {
                 if (webView.visibility == View.VISIBLE) {
                     webView.visibility = View.GONE
                     codeScroll.visibility = View.VISIBLE
@@ -251,14 +283,14 @@ object ArtifactPreview {
             })
         }
 
-        btnRow.addView(makeChip("📋 Копия") {
+        btnRow.addView(makeChip("📋 КОПИЯ") {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText(block.fileName, block.code))
             Toast.makeText(ctx, "Скопировано", Toast.LENGTH_SHORT).show()
         })
 
         if (onSaveToDevice != null) {
-            btnRow.addView(makeChip("💾 Сохранить") { onSaveToDevice(block) })
+            btnRow.addView(makeChip("💾 СОХРАНИТЬ") { onSaveToDevice(block) })
         }
 
         topBar.addView(btnRow)
@@ -268,7 +300,7 @@ object ArtifactPreview {
 
         dialog.setContentView(root)
         dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.parseColor("#0A0F1D")))
+            setBackgroundDrawable(ColorDrawable(Color.parseColor("#080D18")))
             setGravity(Gravity.BOTTOM)
             setLayout(WindowManager.LayoutParams.MATCH_PARENT, halfHeight)
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
@@ -276,7 +308,7 @@ object ArtifactPreview {
 
         expandBtn.setOnClickListener {
             isFullScreen = !isFullScreen
-            expandBtn.text = if (isFullScreen) "⤡ Пол-экрана" else "⤢ Весь экран"
+            expandBtn.text = if (isFullScreen) "⤡ ПОЛ-ЭКРАНА" else "⤢ ВЕСЬ ЭКРАН"
             dialog.window?.setLayout(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 if (isFullScreen) WindowManager.LayoutParams.MATCH_PARENT else halfHeight
@@ -301,7 +333,9 @@ object ArtifactPreview {
             }
             ctx.startActivity(intent)
         } catch (_: Exception) {
-            Toast.makeText(ctx, "Для импорта в Nomad Sculpt попроси Твикса сгенерировать модель в формате .OBJ или выбери файл через 💾 Сохранить", Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, "Для импорта в Nomad Sculpt попроси Твикса сгенерировать модель в формате .OBJ или выбери файл через 💾 СОХРАНИТЬ", Toast.LENGTH_LONG).show()
         }
     }
 }
+
+
