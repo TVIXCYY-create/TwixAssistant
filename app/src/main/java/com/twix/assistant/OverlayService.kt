@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.*
+import android.media.AudioManager
 import android.os.*
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -16,13 +17,11 @@ import android.view.animation.LinearInterpolator
 import android.widget.Toast
 import kotlinx.coroutines.*
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.math.sin
 
 class OverlayService : Service() {
@@ -33,14 +32,11 @@ class OverlayService : Service() {
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
-    private var isSpeaking = false
+    private var isListeningNow = false
+    private var isWakeMode = false
     private var isServiceAlive = true
-    private var activeQueryMode = false
-    private var isRecognizerBusy = false
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    private val wakeAliases = listOf("твикс", "twix", "твик", "твикса", "твиксу")
-    private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).build()
+    private val wakeAliases = listOf("твикс", "twix", "твик", "твикса")
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -58,7 +54,7 @@ class OverlayService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val notification = Notification.Builder(this, channelId)
             .setContentTitle("✦ Твикс Портал")
-            .setContentText("Нажми на кружок или скажи «Твикс»")
+            .setContentText("Скажи «Твикс» или нажми • Удержи для чата")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -68,6 +64,25 @@ class OverlayService : Service() {
         }
     }
 
+    private fun getOrCreateVoiceChatId(): String {
+        val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
+        val savedId = prefs.getString("voice_portal_chat_id", "") ?: ""
+        val existing = ChatStore.getChats(this).find { it.id == savedId }
+        if (existing != null) return existing.id
+        val created = ChatStore.createChat(this, null, "🎙 Голосовой Портал")
+        prefs.edit().putString("voice_portal_chat_id", created.id).apply()
+        return created.id
+    }
+
+    private fun setSystemBeepMuted(mute: Boolean) {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val dir = if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
+            am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, dir, 0)
+            am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, dir, 0)
+        } catch (_: Exception) {}
+    }
+
     private fun initVoiceAndTts() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -75,194 +90,184 @@ class OverlayService : Service() {
                 isTtsReady = true
             }
         }
-        if (SpeechRecognizer.isRecognitionAvailable(this)) {
-            speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
-            speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { isRecognizerBusy = true }
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() { isRecognizerBusy = false }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
 
-                override fun onPartialResults(partialResults: Bundle?) {
-                    if (!activeQueryMode) {
-                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.joinToString(" ")?.lowercase() ?: ""
-                        if (wakeAliases.any { partial.contains(it) }) {
-                            activeQueryMode = true
-                            portalView.isListening = true
-                            portalView.invalidate()
-                        }
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                isListeningNow = true
+                if (isWakeMode) mainHandler.postDelayed({ setSystemBeepMuted(false) }, 250L)
+                portalView.isListening = !isWakeMode
+                portalView.invalidate()
+            }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {
+                isListeningNow = false
+                portalView.isListening = false
+                portalView.invalidate()
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                if (isWakeMode) {
+                    val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.joinToString(" ")?.lowercase() ?: ""
+                    if (wakeAliases.any { p.contains(it) }) {
+                        isWakeMode = false
+                        portalView.isListening = true
+                        portalView.invalidate()
                     }
                 }
+            }
 
-                override fun onError(error: Int) {
-                    isRecognizerBusy = false
-                    activeQueryMode = false
-                    portalView.isListening = false
-                    portalView.invalidate()
-                    // Увеличенная пауза исключает спам перезапуска микрофона
-                    val delay = when (error) {
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2500L
-                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 1800L
-                        else -> 2200L
-                    }
-                    scheduleBackgroundListen(delay)
+            override fun onError(error: Int) {
+                isListeningNow = false
+                setSystemBeepMuted(false)
+                portalView.isListening = false
+                portalView.invalidate()
+                if (isServiceAlive) {
+                    val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1500L else 600L
+                    mainHandler.postDelayed({ startListening(wakeOnly = true) }, delay)
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                isListeningNow = false
+                setSystemBeepMuted(false)
+                portalView.isListening = false
+                portalView.invalidate()
+
+                val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
+                val text = list.firstOrNull()?.trim() ?: ""
+                if (text.isEmpty()) {
+                    if (isServiceAlive) mainHandler.postDelayed({ startListening(wakeOnly = true) }, 500L)
+                    return
                 }
 
-                override fun onResults(results: Bundle?) {
-                    isRecognizerBusy = false
-                    val variants = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
-                    val wasActive = activeQueryMode
-                    activeQueryMode = false
-                    portalView.isListening = false
-                    portalView.invalidate()
-
-                    val bestMatch = variants.firstOrNull { v -> wakeAliases.any { v.lowercase().contains(it) } }
-                        ?: variants.firstOrNull()?.trim() ?: ""
-
-                    if (bestMatch.isNotEmpty()) {
-                        val hasWake = wakeAliases.any { bestMatch.lowercase().contains(it) }
-                        if (wasActive || hasWake) {
-                            var cleanCmd = bestMatch
-                            for (w in wakeAliases) {
-                                cleanCmd = cleanCmd.replace(Regex("(?i)\\b$w\\b[,:\\s-]*"), "").trim()
-                            }
-                            if (cleanCmd.isEmpty()) {
-                                speakText("Да, слушаю?")
-                                mainHandler.postDelayed({ startSingleListening() }, 1300L)
-                            } else {
-                                sendVoiceQuery(cleanCmd)
-                            }
-                            return
-                        }
+                if (isWakeMode) {
+                    val hasWake = wakeAliases.any { text.lowercase().contains(it) }
+                    if (!hasWake) {
+                        if (isServiceAlive) mainHandler.postDelayed({ startListening(wakeOnly = true) }, 400L)
+                        return
                     }
-                    scheduleBackgroundListen(1500L)
+                    isWakeMode = false
                 }
-            })
-            scheduleBackgroundListen(900L)
-        }
+
+                var cleanCmd = text
+                for (w in wakeAliases) {
+                    cleanCmd = cleanCmd.replace(Regex("(?i)\\b" + w + "\\b[,:\\s-]*"), "").trim()
+                }
+                if (cleanCmd.isEmpty()) {
+                    speakText("Да, слушаю?", continueDialog = true)
+                } else {
+                    sendVoiceQuery(cleanCmd)
+                }
+            }
+        })
+        mainHandler.postDelayed({ startListening(wakeOnly = true) }, 800L)
     }
 
-    private fun scheduleBackgroundListen(delayMs: Long) {
-        if (!isServiceAlive) return
-        mainHandler.removeCallbacksAndMessages("listen_token")
-        mainHandler.postAtTime({
-            if (!isServiceAlive || isSpeaking || activeQueryMode || isRecognizerBusy) return@postAtTime
-            startRecognizer(isManualTap = false)
-        }, "listen_token", SystemClock.uptimeMillis() + delayMs)
-    }
-
-    private fun startSingleListening() {
-        if (isSpeaking) { tts?.stop(); isSpeaking = false }
-        mainHandler.removeCallbacksAndMessages("listen_token")
-        startRecognizer(isManualTap = true)
-    }
-
-    private fun startRecognizer(isManualTap: Boolean) {
-        if (isRecognizerBusy) return
+    private fun startListening(wakeOnly: Boolean) {
+        if (!isServiceAlive || isListeningNow) return
         try {
-            activeQueryMode = isManualTap
-            portalView.isListening = isManualTap
+            if (!wakeOnly) tts?.stop() else setSystemBeepMuted(true)
+            isWakeMode = wakeOnly
+            portalView.isListening = !wakeOnly
             portalView.invalidate()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, if (wakeOnly) 1200L else 2000L)
             }
             speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
-            isRecognizerBusy = false
-            activeQueryMode = false
-            portalView.isListening = false
-            portalView.invalidate()
-            scheduleBackgroundListen(2500L)
+            isListeningNow = false
+            setSystemBeepMuted(false)
         }
     }
 
     private fun stopListening() {
-        activeQueryMode = false
-        isRecognizerBusy = false
+        isListeningNow = false
+        isWakeMode = false
+        setSystemBeepMuted(false)
         portalView.isListening = false
         portalView.invalidate()
         try { speechRecognizer?.cancel() } catch (_: Exception) {}
-        scheduleBackgroundListen(2500L)
     }
 
-    private fun speakText(text: String) {
-        if (!isTtsReady) { scheduleBackgroundListen(1000L); return }
-        isSpeaking = true
-        isRecognizerBusy = false
-        try { speechRecognizer?.cancel() } catch (_: Exception) {}
-        val clean = text.replace(Regex("[*#\\[\\]]"), "")
+    private fun speakText(text: String, continueDialog: Boolean = true) {
+        if (!isTtsReady) {
+            if (isServiceAlive) startListening(wakeOnly = !continueDialog)
+            return
+        }
+        val clean = text.replace(Regex("[*#\\[\\]`]"), "")
         tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "twix_utt")
-        val waitMs = (clean.length * 62L).coerceIn(1500L, 14000L)
+        val waitMs = (clean.length * 60L).coerceIn(1400L, 12000L)
         mainHandler.postDelayed({
-            isSpeaking = false
-            scheduleBackgroundListen(900L)
+            if (isServiceAlive) startListening(wakeOnly = !continueDialog)
         }, waitMs)
     }
 
     private fun sendVoiceQuery(prompt: String) {
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
-        val gKey = (prefs.getString("key_prov_0", "") ?: "").trim()
+        val voiceChatId = getOrCreateVoiceChatId()
+        ChatStore.appendMessage(this, voiceChatId, "user", "🎙 " + prompt)
+
+        val gKey = TwixApiClient.getKeyForProvider(prefs, 0)
+        val gBase = TwixApiClient.getBaseUrl(prefs, 0)
         if (gKey.isBlank()) {
-            speakText("Впиши ключ Google Gemini в настройках.")
+            val err = "Впиши ключ Google Gemini в Настройках."
+            ChatStore.appendMessage(this, voiceChatId, "assistant", err)
+            speakText(err, continueDialog = false)
             return
         }
 
         val acc = TwixAccessibilityService.instance
-        val screenInfo = if (acc != null) "\nЭКРАН:\n${acc.dumpScreenElements()}\nКоманды: [TAP: X, Y], [SWIPE: вниз/вверх], [BACK], [HOME]" else ""
-        val sys = VaultManager.systemPrompt + "\nОтвечай коротко для голосовой озвучки.\n" + VaultManager.readMemoryCompact(this) + screenInfo
+        val screenInfo = if (acc != null) "\nЭКРАН:\n" + acc.dumpScreenElements() + "\nКоманды: [TAP: X, Y], [SWIPE: вниз/вверх], [BACK], [HOME]" else ""
+        val sys = VaultManager.systemPrompt + "\nОтвечай живо и кратко для голосовой озвучки.\n" + VaultManager.readMemoryCompact(this) + screenInfo
 
         CoroutineScope(Dispatchers.IO).launch {
             val webCtx = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
-            val finalSys = if (webCtx.isNotEmpty()) "$sys\n\n$webCtx" else sys
+            val finalSys = if (webCtx.isNotEmpty()) sys + "\n\n" + webCtx else sys
             var ans: String? = null
 
-            val candidateModels = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash")
-            val gHost = "generativelanguage." + "googleapis.com"
-            val chatUrl = if (gKey.startsWith("AIza")) "https://$gHost/v1beta/openai/chat/completions?key=$gKey" else "https://$gHost/v1beta/openai/chat/completions"
-
-            for (m in candidateModels) {
+            val voiceModels = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+            for (m in voiceModels) {
                 try {
-                    val msgs = JSONArray()
-                        .put(JSONObject().put("role", "system").put("content", finalSys))
-                        .put(JSONObject().put("role", "user").put("content", prompt))
-                    val reqB = Request.Builder()
-                        .url(chatUrl)
-                        .post(JSONObject().put("model", m).put("messages", msgs).toString().toRequestBody("application/json".toMediaType()))
-                    if (!gKey.startsWith("AIza")) reqB.addHeader("Authorization", "Bearer $gKey")
-                    client.newCall(reqB.build()).execute().use { r ->
+                    val url = if (gKey.startsWith("AIza")) gBase + "/models/" + m + ":generateContent?key=" + gKey else gBase + "/models/" + m + ":generateContent"
+                    val body = JSONObject()
+                        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", finalSys))))
+                        .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                    val reqB = Request.Builder().url(url).post(body.toString().toRequestBody("application/json".toMediaType()))
+                    if (!gKey.startsWith("AIza")) reqB.addHeader("Authorization", "Bearer " + gKey)
+                    TwixApiClient.client.newCall(reqB.build()).execute().use { r ->
                         if (r.isSuccessful) {
-                            ans = JSONObject(r.body?.string() ?: "").getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                            ans = JSONObject(r.body?.string() ?: "").optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text", "")
                         }
                     }
-                    if (ans != null) break
+                    if (!ans.isNullOrBlank()) break
                 } catch (_: Exception) {}
             }
 
             withContext(Dispatchers.Main) {
-                if (ans != null) {
-                    val raw = ans!!
-                    Regex("\\[TAP:\\s*(\\d+)\\s*,\\s*(\\d+)\\]").find(raw)?.let { m ->
-                        TwixAccessibilityService.instance?.clickAt(m.groupValues[1].toFloat(), m.groupValues[2].toFloat())
-                    }
-                    Regex("\\[SWIPE:\\s*([^\\]]+)\\]").find(raw)?.let { m ->
-                        TwixAccessibilityService.instance?.swipeDirection(m.groupValues[1].trim())
-                    }
-                    if (raw.contains("[BACK]")) TwixAccessibilityService.instance?.goBack()
-                    if (raw.contains("[HOME]")) TwixAccessibilityService.instance?.goHome()
-
-                    val noCmd = raw.replace(Regex("\\[(TAP|SWIPE):[^\\]]+\\]|\\[BACK\\]|\\[HOME\\]"), "").trim()
-                    VaultManager.autoUpsertNode(this@OverlayService, noCmd)
-                    val replyClean = VaultManager.cleanReply(noCmd)
-                    Toast.makeText(this@OverlayService, replyClean, Toast.LENGTH_LONG).show()
-                    speakText(replyClean)
-                } else {
-                    speakText("Не удалось связаться с Gemini.")
+                val raw = ans ?: "Не удалось получить ответ от Gemini."
+                Regex("\\[TAP:\\s*(\\d+)\\s*,\\s*(\\d+)\\]").find(raw)?.let { m ->
+                    TwixAccessibilityService.instance?.clickAt(m.groupValues[1].toFloat(), m.groupValues[2].toFloat())
                 }
+                Regex("\\[SWIPE:\\s*([^\\]]+)\\]").find(raw)?.let { m ->
+                    TwixAccessibilityService.instance?.swipeDirection(m.groupValues[1].trim())
+                }
+                if (raw.contains("[BACK]")) TwixAccessibilityService.instance?.goBack()
+                if (raw.contains("[HOME]")) TwixAccessibilityService.instance?.goHome()
+
+                val noCmd = raw.replace(Regex("\\[(TAP|SWIPE):[^\\]]+\\]|\\[BACK\\]|\\[HOME\\]"), "").trim()
+                VaultManager.autoUpsertNode(this@OverlayService, noCmd)
+                val replyClean = VaultManager.cleanReply(noCmd)
+                ChatStore.appendMessage(this@OverlayService, voiceChatId, "assistant", replyClean)
+                Toast.makeText(this@OverlayService, replyClean, Toast.LENGTH_LONG).show()
+                speakText(replyClean, continueDialog = true)
             }
         }
     }
@@ -271,7 +276,7 @@ class OverlayService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         portalView = PixelPortalView(this)
         pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2400
+            duration = 2600
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener { portalView.phase = it.animatedValue as Float; portalView.invalidate() }
@@ -284,17 +289,25 @@ class OverlayService : Service() {
 
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                if (!activeQueryMode) {
+                if (isWakeMode || !isListeningNow) {
+                    stopListening()
                     Toast.makeText(this@OverlayService, "● Слушаю...", Toast.LENGTH_SHORT).show()
-                    startSingleListening()
+                    startListening(wakeOnly = false)
                 } else {
                     stopListening()
+                    mainHandler.postDelayed({ startListening(wakeOnly = true) }, 800L)
                 }
                 return true
             }
+
             override fun onLongPress(e: MotionEvent) {
                 stopListening()
-                startActivity(Intent(this@OverlayService, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                val voiceChatId = getOrCreateVoiceChatId()
+                val openChatIntent = Intent(this@OverlayService, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra("open_voice_chat_id", voiceChatId)
+                }
+                startActivity(openChatIntent)
             }
         })
 
@@ -315,12 +328,12 @@ class OverlayService : Service() {
         super.onDestroy()
         pulseAnimator?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
+        setSystemBeepMuted(false)
         speechRecognizer?.destroy()
         tts?.shutdown()
         if (::portalView.isInitialized) windowManager.removeView(portalView)
     }
 
-    // GPU-ускоренный 60 FPS портал без BlurMaskFilter
     class PixelPortalView(context: Context) : View(context) {
         var phase = 0f
         var isListening = false
