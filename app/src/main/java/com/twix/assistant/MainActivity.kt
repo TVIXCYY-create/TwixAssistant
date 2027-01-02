@@ -1,6 +1,7 @@
 package com.twix.assistant
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.AlertDialog
 import android.content.*
 import android.content.pm.PackageManager
@@ -11,6 +12,8 @@ import android.os.Bundle
 import android.provider.*
 import android.util.Base64
 import android.view.*
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -29,18 +32,27 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
-    private val providers = listOf("Google Gemini (AI Studio)", "RGRouter", "OpenRouter", "Groq")
+    private val providers = listOf(
+        "Google Gemini (AI Studio)",
+        "RGRouter",
+        "OpenRouter",
+        "Groq",
+        "Свой URL #1",
+        "Свой URL #2"
+    )
     private val loadedModels = mutableListOf<String>()
     private lateinit var modelAdapter: ArrayAdapter<String>
 
-    private val colBg = Color.parseColor("#05070E")
-    private val colGlass = Color.parseColor("#CC0D1426")
+    private val colBg = Color.parseColor("#05080D")
+    private val colEvergreen = Color.parseColor("#07240F")
+    private val colCard = Color.parseColor("#E60B111C")
+    private val colGlass = Color.parseColor("#CC11192B")
     private val colSapphire = Color.parseColor("#405FFA")
     private val colCyan = Color.parseColor("#09BBC8")
-    private val colFrozen = Color.parseColor("#D9FCED")
     private val colIndigo = Color.parseColor("#3B3664")
-    private val colMuted = Color.parseColor("#8FA3BF")
-
+    private val colFrozen = Color.parseColor("#D9FCED")
+    private val colOrange = Color.parseColor("#FF5E1A")
+    private val colMuted = Color.parseColor("#7D94B0")
     private lateinit var drawer: DrawerLayout
     private lateinit var drawerContent: LinearLayout
     private lateinit var messagesBox: LinearLayout
@@ -50,6 +62,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var headerTitle: TextView
     private lateinit var modelSpinner: Spinner
     private lateinit var thinkBtn: TextView
+
+    private lateinit var tabHome: View
+    private lateinit var tabChat: View
+    private lateinit var tabObs: View
+    private lateinit var tabSet: View
 
     private var currentChatId = ""
     private var openProjectFolderId: String? = null
@@ -64,9 +81,11 @@ class MainActivity : AppCompatActivity() {
     private val pendingAttachNames = mutableListOf<String>()
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
+
     private val exportFileLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val block = pendingExportBlock
         if (uri != null && block != null) {
@@ -74,12 +93,11 @@ class MainActivity : AppCompatActivity() {
                 contentResolver.openOutputStream(uri)?.use { it.write(block.code.toByteArray()) }
                 Toast.makeText(this, "Файл сохранён", Toast.LENGTH_SHORT).show()
             } catch (_: Exception) {
-                Toast.makeText(this, "Не удалось сохранить файл", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Ошибка сохранения", Toast.LENGTH_SHORT).show()
             }
         }
         pendingExportBlock = null
     }
-
     private val pickAttachments = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             if (activeProjectForFile != null) {
@@ -116,7 +134,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     } else {
-                        val txt = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(12000) } ?: ""
+                        val txt = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText().take(24000) } ?: ""
                         pendingFileTexts.add("Файл ($name):\n$txt")
                         pendingDocs.add(VaultManager.AttachedDoc(name, txt))
                     }
@@ -128,6 +146,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
@@ -135,19 +154,20 @@ class MainActivity : AppCompatActivity() {
 
         val bgFrame = FrameLayout(this)
         bgFrame.addView(FluidAuraView(this).apply { layoutParams = FrameLayout.LayoutParams(-1, -1) })
+        bgFrame.addView(PixelGridBackdropView(this).apply { layoutParams = FrameLayout.LayoutParams(-1, -1) })
 
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 28, 24, 18) }
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, 14) }
-        val menuBtn = TextView(this).apply { text = "☰"; setTextColor(colFrozen); textSize = 22f; setPadding(6, 4, 20, 4); setOnClickListener { refreshDrawer(); drawer.openDrawer(Gravity.START) } }
-        headerTitle = TextView(this).apply { text = "TWIX"; setTextColor(Color.WHITE); textSize = 17f; typeface = Typeface.DEFAULT_BOLD; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
-
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(22, 24, 22, 16) }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(4, 0, 4, 14) }
+        val menuBtn = TextView(this).apply { text = "☰"; setTextColor(colFrozen); textSize = 20f; typeface = Typeface.MONOSPACE; setPadding(6, 4, 16, 4); setOnClickListener { refreshDrawer(); drawer.openDrawer(Gravity.START) } }
+        headerTitle = TextView(this).apply { text = "TWIX // 01"; setTextColor(colFrozen); textSize = 15f; typeface = Typeface.MONOSPACE; letterSpacing = 0.08f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
         thinkBtn = TextView(this).apply {
-            text = "⚡ Быстро"; textSize = 11f; setTextColor(colFrozen); background = glassBox(colIndigo, colCyan, 18f)
-            setPadding(16, 10, 16, 10); layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, 10, 0) }
+            text = "⚡ FAST"; textSize = 10f; typeface = Typeface.MONOSPACE; setTextColor(colFrozen); background = brutalBox(colIndigo, colCyan, 6f)
+            setPadding(14, 10, 14, 10); layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, 10, 0) }
             setOnClickListener {
                 useReasoning = !useReasoning
-                text = if (useReasoning) "🧠 Думать" else "⚡ Быстро"
-                background = glassBox(if (useReasoning) colSapphire else colIndigo, colCyan, 18f)
+                text = if (useReasoning) "✦ DEEP" else "⚡ FAST"
+                background = brutalBox(if (useReasoning) colSapphire else colIndigo, if (useReasoning) colOrange else colCyan, 6f)
+                animatePulse(this)
             }
         }
 
@@ -156,8 +176,9 @@ class MainActivity : AppCompatActivity() {
             adapter = modelAdapter
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    (v as? TextView)?.apply { setTextColor(colFrozen); textSize = 11f }
-                    if (pos in loadedModels.indices) prefs.edit().putString("selected_model", loadedModels[pos]).apply()
+                    (v as? TextView)?.apply { setTextColor(colFrozen); textSize = 11f; typeface = Typeface.MONOSPACE }
+                    val pIdx = prefs.getInt("provider_idx", 0)
+                    if (pos in loadedModels.indices) prefs.edit().putString("selected_model_$pIdx", loadedModels[pos]).apply()
                 }
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
@@ -165,22 +186,25 @@ class MainActivity : AppCompatActivity() {
         top.addView(menuBtn); top.addView(headerTitle); top.addView(thinkBtn); top.addView(modelSpinner); root.addView(top)
 
         val frame = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
-        val tChat = buildChat(prefs); val tObs = buildObs(); val tSet = buildSet(prefs)
-        tObs.visibility = View.GONE; tSet.visibility = View.GONE
-        frame.addView(tChat); frame.addView(tObs); frame.addView(tSet); root.addView(frame)
+        tabHome = buildHome(prefs)
+        tabChat = buildChat(prefs)
+        tabObs = buildObs()
+        tabSet = buildSet(prefs)
+        frame.addView(tabHome); frame.addView(tabChat); frame.addView(tabObs); frame.addView(tabSet)
+        root.addView(frame)
 
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 12, 0, 0) }
         fun navBtn(txt: String, idx: Int) = TextView(this).apply {
-            text = txt; gravity = Gravity.CENTER; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(colFrozen)
-            background = glassBox(colGlass, colSapphire, 22f); setPadding(0, 18, 0, 18)
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(6, 0, 6, 0) }
-            setOnClickListener { tChat.visibility = if (idx == 0) View.VISIBLE else View.GONE; tObs.visibility = if (idx == 1) View.VISIBLE else View.GONE; tSet.visibility = if (idx == 2) View.VISIBLE else View.GONE; if (idx == 1) refreshObsidian() }
+            text = txt; gravity = Gravity.CENTER; textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(colFrozen)
+            background = brutalBox(colGlass, colIndigo, 8f); setPadding(0, 16, 0, 16)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(4, 0, 4, 0) }
+            setOnClickListener { animatePulse(this); switchTab(idx) }
         }
-        nav.addView(navBtn("Чат", 0)); nav.addView(navBtn("Obsidian", 1)); nav.addView(navBtn("Настройки", 2))
+        nav.addView(navBtn("✦ HUB", 0)); nav.addView(navBtn("CHAT", 1)); nav.addView(navBtn("GRAPH", 2)); nav.addView(navBtn("SYS", 3))
         root.addView(nav)
         bgFrame.addView(root)
 
-        val sideScroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#080C1A")); layoutParams = DrawerLayout.LayoutParams(700, -1, Gravity.START) }
+        val sideScroll = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#060A12")); layoutParams = DrawerLayout.LayoutParams(700, -1, Gravity.START) }
         drawerContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(28, 44, 28, 28) }
         sideScroll.addView(drawerContent); drawer.addView(bgFrame); drawer.addView(sideScroll)
         setContentView(drawer)
@@ -189,14 +213,103 @@ class MainActivity : AppCompatActivity() {
         val chats = ChatStore.getChats(this)
         val first = if (chats.isEmpty()) ChatStore.createChat(this, null) else chats.first()
         loadChat(first.id, prefs)
+        switchTab(0)
     }
 
+    private fun switchTab(idx: Int) {
+        val views = listOf(tabHome, tabChat, tabObs, tabSet)
+        views.forEachIndexed { i, v ->
+            if (i == idx) {
+                v.alpha = 0f
+                v.translationY = 24f
+                v.visibility = View.VISIBLE
+                v.animate().alpha(1f).translationY(0f).setDuration(260).setInterpolator(DecelerateInterpolator()).start()
+            } else {
+                v.visibility = View.GONE
+            }
+        }
+        if (idx == 2) refreshObsidian()
+    }
+
+    private fun animatePulse(v: View) {
+        v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).withEndAction {
+            v.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+        }.start()
+    }
+    private fun buildHome(prefs: SharedPreferences) = ScrollView(this).apply {
+        val box = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(4, 6, 4, 24) }
+
+        val metaRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; setPadding(4, 0, 4, 10) }
+        metaRow.addView(TextView(this@MainActivity).apply { text = "think. design. repeat."; setTextColor(colMuted); textSize = 11f; typeface = Typeface.MONOSPACE; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+        metaRow.addView(TextView(this@MainActivity).apply { text = "01/10  ✦  2027"; setTextColor(colOrange); textSize = 11f; typeface = Typeface.MONOSPACE })
+        box.addView(metaRow)
+
+        val hero = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL; background = brutalBox(colCard, colCyan, 12f); setPadding(26, 26, 26, 26)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, 16) }
+        }
+        hero.addView(TextView(this@MainActivity).apply {
+            text = "EVERYTHING YOU BUILD\nWANTS TO BE ALIVE"
+            setTextColor(colFrozen); textSize = 21f; typeface = Typeface.SERIF; letterSpacing = 0.04f
+        })
+        hero.addView(TextView(this@MainActivity).apply {
+            text = "Whispers across the cosmos // ИИ-студия дизайна, 3D-скульптинга и живого кода."
+            setTextColor(colCyan); textSize = 12f; typeface = Typeface.MONOSPACE; setPadding(0, 10, 0, 18)
+        })
+
+        val btnRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+        btnRow.addView(TextView(this@MainActivity).apply {
+            text = "OPEN CHAT →"; gravity = Gravity.CENTER; typeface = Typeface.MONOSPACE; textSize = 12f; setTextColor(colBg)
+            background = brutalBox(colFrozen, colFrozen, 6f); setPadding(0, 16, 0, 16)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, 8, 0) }
+            setOnClickListener { animatePulse(this); switchTab(1) }
+        })
+        btnRow.addView(TextView(this@MainActivity).apply {
+            text = "✦ PORTAL VOICE"; gravity = Gravity.CENTER; typeface = Typeface.MONOSPACE; textSize = 12f; setTextColor(Color.WHITE)
+            background = brutalBox(colSapphire, colOrange, 6f); setPadding(0, 16, 0, 16)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8, 0, 0, 0) }
+            setOnClickListener {
+                animatePulse(this)
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+                } else launchPortalSafely()
+            }
+        })
+        hero.addView(btnRow)
+        box.addView(hero)
+
+        fun moduleCard(tag: String, title: String, desc: String, accent: Int, fill: Int, promptText: String) = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL; background = brutalBox(fill, accent, 10f); setPadding(22, 18, 22, 18)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, 12) }
+            val topLine = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
+            topLine.addView(TextView(this@MainActivity).apply { text = "✦ $tag"; setTextColor(accent); textSize = 10f; typeface = Typeface.MONOSPACE; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+            topLine.addView(TextView(this@MainActivity).apply { text = "[ + ]"; setTextColor(colMuted); textSize = 10f; typeface = Typeface.MONOSPACE })
+            addView(topLine)
+            addView(TextView(this@MainActivity).apply { text = title; setTextColor(colFrozen); textSize = 16f; typeface = Typeface.SERIF; setPadding(0, 6, 0, 4) })
+            addView(TextView(this@MainActivity).apply { text = desc; setTextColor(colMuted); textSize = 12f })
+            setOnClickListener {
+                animatePulse(this)
+                val c = ChatStore.createChat(this@MainActivity, null, title)
+                loadChat(c.id, prefs)
+                switchTab(1)
+                ChatStore.appendMessage(this@MainActivity, currentChatId, "user", promptText)
+                loadChat(currentChatId, prefs)
+                askTwix(promptText, prefs)
+            }
+        }
+
+        box.addView(moduleCard("NOMAD SCULPT // 3D", "Сгенерировать 3D-меш (.OBJ)", "Создание геометрии с предпросмотром на пол-экрана и импортом в Nomad Sculpt", colCyan, colCard, "Создай детализированную 3D-модель в формате .OBJ для импорта в Nomad Sculpt"))
+        box.addView(moduleCard("EDITORIAL WEB // CODE", "Собрать полный лендинг", "Расширенный контекст 32K токенов: полный самодостаточный HTML/CSS/JS без обрывов", colOrange, colEvergreen, "Сверстай полный современный лендинг с анимациями, швейцарской типографикой и интерактивными блоками в одном HTML-файле"))
+        box.addView(moduleCard("VISUAL SYNTHESIS", "Концепт-арт и референсы", "Генерация серии визуальных концептов по текстовому описанию", colSapphire, colCard, "Сгенерируй 2 концепт-арта в стиле космического нео-брутализма и пиксель-арта"))
+        addView(box)
+    }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 101 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             launchPortalSafely()
         }
     }
+
     private fun refreshDrawer() {
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
         drawerContent.removeAllViews()
@@ -205,34 +318,34 @@ class MainActivity : AppCompatActivity() {
             val proj = ChatStore.getProjects(this).find { it.id == openProjectFolderId }
             if (proj == null) { openProjectFolderId = null; refreshDrawer(); return }
 
-            drawerContent.addView(TextView(this).apply { text = "← Назад ко всем проектам"; setTextColor(colCyan); textSize = 14f; setPadding(0, 0, 0, 18); setOnClickListener { openProjectFolderId = null; refreshDrawer() } })
-            drawerContent.addView(TextView(this).apply { text = "📁 ${proj.name}"; setTextColor(Color.WHITE); textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setPadding(0, 0, 0, 12) })
+            drawerContent.addView(TextView(this).apply { text = "← ВСЕ ПРОЕКТЫ"; setTextColor(colCyan); textSize = 12f; typeface = Typeface.MONOSPACE; setPadding(0, 0, 0, 18); setOnClickListener { openProjectFolderId = null; refreshDrawer() } })
+            drawerContent.addView(TextView(this).apply { text = "📁 ${proj.name}"; setTextColor(colFrozen); textSize = 18f; typeface = Typeface.SERIF; setPadding(0, 0, 0, 12) })
 
-            val rulesEd = EditText(this).apply { setText(proj.rules); hint = "Правила проекта"; setTextColor(colFrozen); setHintTextColor(colMuted); background = glassBox(colGlass, colIndigo, 16f); setPadding(18, 14, 18, 14); minLines = 2 }
+            val rulesEd = EditText(this).apply { setText(proj.rules); hint = "Правила проекта"; setTextColor(colFrozen); setHintTextColor(colMuted); background = brutalBox(colGlass, colIndigo, 8f); setPadding(18, 14, 18, 14); minLines = 2 }
             drawerContent.addView(rulesEd)
-            drawerContent.addView(TextView(this).apply { text = "Сохранить правила"; gravity = Gravity.CENTER; setTextColor(colBg); background = glassBox(colFrozen, colFrozen, 16f); setPadding(0, 14, 0, 14); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 10, 0, 14) }; setOnClickListener { ChatStore.updateProject(this@MainActivity, proj.id, rulesEd.text.toString()); Toast.makeText(this@MainActivity, "Правила обновлены", Toast.LENGTH_SHORT).show() } })
+            drawerContent.addView(TextView(this).apply { text = "СОХРАНИТЬ ПРАВИЛА"; gravity = Gravity.CENTER; textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(colBg); background = brutalBox(colFrozen, colFrozen, 6f); setPadding(0, 14, 0, 14); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 10, 0, 14) }; setOnClickListener { ChatStore.updateProject(this@MainActivity, proj.id, rulesEd.text.toString()); Toast.makeText(this@MainActivity, "Сохранено", Toast.LENGTH_SHORT).show() } })
 
-            drawerContent.addView(TextView(this).apply { text = "ФАЙЛЫ ПАПКИ (${proj.files.size})"; setTextColor(colMuted); textSize = 11f; setPadding(0, 8, 0, 6) })
+            drawerContent.addView(TextView(this).apply { text = "ФАЙЛЫ (${proj.files.size})"; setTextColor(colMuted); textSize = 10f; typeface = Typeface.MONOSPACE; setPadding(0, 8, 0, 6) })
             for (f in proj.files) drawerContent.addView(TextView(this).apply { text = "📄 ${f.name}"; setTextColor(colFrozen); textSize = 13f; setPadding(8, 6, 8, 6) })
-            drawerContent.addView(TextView(this).apply { text = "+ Добавить файл в папку"; gravity = Gravity.CENTER; setTextColor(Color.WHITE); background = glassBox(colIndigo, colCyan, 16f); setPadding(0, 14, 0, 14); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 8, 0, 18) }; setOnClickListener { activeProjectForFile = proj.id; pickAttachments.launch(arrayOf("text/*", "application/*")) } })
+            drawerContent.addView(TextView(this).apply { text = "+ ДОБАВИТЬ ФАЙЛ"; gravity = Gravity.CENTER; textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(colFrozen); background = brutalBox(colIndigo, colCyan, 6f); setPadding(0, 14, 0, 14); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 8, 0, 18) }; setOnClickListener { activeProjectForFile = proj.id; pickAttachments.launch(arrayOf("text/*", "application/*")) } })
 
-            drawerContent.addView(TextView(this).apply { text = "+ Новый чат в папке"; gravity = Gravity.CENTER; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; background = glassBox(colSapphire, colCyan, 18f); setPadding(0, 16, 0, 16); setOnClickListener { val c = ChatStore.createChat(this@MainActivity, proj.id, "Чат: ${proj.name}"); loadChat(c.id, prefs); drawer.closeDrawer(Gravity.START) } })
-            drawerContent.addView(TextView(this).apply { text = "ЧАТЫ ПАПКИ"; setTextColor(colMuted); textSize = 11f; setPadding(0, 18, 0, 8) })
+            drawerContent.addView(TextView(this).apply { text = "+ НОВЫЙ ЧАТ В ПАПКЕ"; gravity = Gravity.CENTER; textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(Color.WHITE); background = brutalBox(colSapphire, colOrange, 6f); setPadding(0, 16, 0, 16); setOnClickListener { val c = ChatStore.createChat(this@MainActivity, proj.id, "Чат: ${proj.name}"); loadChat(c.id, prefs); switchTab(1); drawer.closeDrawer(Gravity.START) } })
+            drawerContent.addView(TextView(this).apply { text = "ЧАТЫ ПАПКИ"; setTextColor(colMuted); textSize = 10f; typeface = Typeface.MONOSPACE; setPadding(0, 18, 0, 8) })
             for (c in ChatStore.getChats(this).filter { it.projectId == proj.id }) {
-                drawerContent.addView(TextView(this).apply { text = "💬 ${c.title}"; setTextColor(if (c.id == currentChatId) colCyan else Color.WHITE); textSize = 14f; setPadding(10, 12, 10, 12); setOnClickListener { loadChat(c.id, prefs); drawer.closeDrawer(Gravity.START) } })
+                drawerContent.addView(TextView(this).apply { text = "💬 ${c.title}"; setTextColor(if (c.id == currentChatId) colCyan else colFrozen); textSize = 14f; setPadding(10, 12, 10, 12); setOnClickListener { loadChat(c.id, prefs); switchTab(1); drawer.closeDrawer(Gravity.START) } })
             }
             return
         }
 
-        drawerContent.addView(TextView(this).apply { text = "+ Новый чат"; setTextColor(colBg); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; background = glassBox(colFrozen, colFrozen, 18f); setPadding(0, 18, 0, 18); setOnClickListener { val c = ChatStore.createChat(this@MainActivity, null); loadChat(c.id, prefs); drawer.closeDrawer(Gravity.START) } })
-        drawerContent.addView(TextView(this).apply { text = "+ Новая папка проекта"; setTextColor(Color.WHITE); gravity = Gravity.CENTER; background = glassBox(colSapphire, colCyan, 18f); setPadding(0, 18, 0, 18); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 12, 0, 22) }; setOnClickListener { showCreateProjectDialog(prefs) } })
+        drawerContent.addView(TextView(this).apply { text = "+ НОВЫЙ ЧАТ"; setTextColor(colBg); textSize = 12f; typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER; background = brutalBox(colFrozen, colFrozen, 6f); setPadding(0, 16, 0, 16); setOnClickListener { val c = ChatStore.createChat(this@MainActivity, null); loadChat(c.id, prefs); switchTab(1); drawer.closeDrawer(Gravity.START) } })
+        drawerContent.addView(TextView(this).apply { text = "+ НОВАЯ ПАПКА ПРОЕКТА"; setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER; background = brutalBox(colSapphire, colCyan, 6f); setPadding(0, 16, 0, 16); layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 10, 0, 20) }; setOnClickListener { showCreateProjectDialog(prefs) } })
 
-        drawerContent.addView(TextView(this).apply { text = "ПАПКИ ПРОЕКТОВ"; setTextColor(colMuted); textSize = 11f; setPadding(0, 4, 0, 8) })
-        for (p in ChatStore.getProjects(this)) drawerContent.addView(TextView(this).apply { text = "📁 ${p.name} →"; setTextColor(colFrozen); textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setPadding(10, 14, 10, 14); setOnClickListener { openProjectFolderId = p.id; refreshDrawer() } })
+        drawerContent.addView(TextView(this).apply { text = "ПАПКИ ПРОЕКТОВ"; setTextColor(colMuted); textSize = 10f; typeface = Typeface.MONOSPACE; setPadding(0, 4, 0, 8) })
+        for (p in ChatStore.getProjects(this)) drawerContent.addView(TextView(this).apply { text = "📁 ${p.name} →"; setTextColor(colFrozen); textSize = 14f; typeface = Typeface.SERIF; setPadding(10, 12, 10, 12); setOnClickListener { openProjectFolderId = p.id; refreshDrawer() } })
 
-        drawerContent.addView(TextView(this).apply { text = "ОБЩИЕ ЧАТЫ"; setTextColor(colMuted); textSize = 11f; setPadding(0, 20, 0, 8) })
+        drawerContent.addView(TextView(this).apply { text = "ОБЩИЕ ЧАТЫ"; setTextColor(colMuted); textSize = 10f; typeface = Typeface.MONOSPACE; setPadding(0, 18, 0, 8) })
         for (c in ChatStore.getChats(this).filter { it.projectId == null }) {
-            drawerContent.addView(TextView(this).apply { text = "💬 ${c.title}"; setTextColor(if (c.id == currentChatId) colCyan else Color.WHITE); textSize = 14f; setPadding(10, 12, 10, 12); setOnClickListener { loadChat(c.id, prefs); drawer.closeDrawer(Gravity.START) } })
+            drawerContent.addView(TextView(this).apply { text = "💬 ${c.title}"; setTextColor(if (c.id == currentChatId) colCyan else colFrozen); textSize = 14f; setPadding(10, 12, 10, 12); setOnClickListener { loadChat(c.id, prefs); switchTab(1); drawer.closeDrawer(Gravity.START) } })
         }
     }
 
@@ -245,9 +358,10 @@ class MainActivity : AppCompatActivity() {
             val n = nameEd.text.toString().trim().ifEmpty { "Проект" }
             val p = ChatStore.addProject(this, n, rulesEd.text.toString().trim())
             val c = ChatStore.createChat(this, p.id, "Чат: $n")
-            openProjectFolderId = p.id; loadChat(c.id, prefs); drawer.closeDrawer(Gravity.START)
+            openProjectFolderId = p.id; loadChat(c.id, prefs); switchTab(1); drawer.closeDrawer(Gravity.START)
         }.setNegativeButton("Отмена", null).show()
     }
+
     private fun loadChat(chatId: String, prefs: SharedPreferences) {
         currentChatId = chatId; messagesBox.removeAllViews()
         val session = ChatStore.getChats(this).find { it.id == chatId } ?: return
@@ -262,20 +376,20 @@ class MainActivity : AppCompatActivity() {
             else addBotBubble(i, m.getString("text"), prefs)
         }
     }
-
     private fun buildChat(prefs: SharedPreferences) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         chatScroll = ScrollView(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(-1, 0, 1f) }
         messagesBox = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(4, 8, 4, 16) }
         chatScroll.addView(messagesBox); addView(chatScroll)
-        attachBadge = TextView(this@MainActivity).apply { visibility = View.GONE; setTextColor(colCyan); textSize = 12f; setPadding(16, 6, 16, 6); setOnClickListener { clearAttachment() } }
+        attachBadge = TextView(this@MainActivity).apply { visibility = View.GONE; setTextColor(colOrange); textSize = 11f; typeface = Typeface.MONOSPACE; setPadding(16, 6, 16, 6); setOnClickListener { clearAttachment() } }
         addView(attachBadge)
-        val capsule = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = glassBox(colGlass, colSapphire, 40f); setPadding(20, 10, 14, 10) }
-        val attachBtn = TextView(this@MainActivity).apply { text = "📎"; textSize = 20f; setPadding(8, 8, 16, 8); setOnClickListener { activeProjectForFile = null; pickAttachments.launch(arrayOf("image/*", "text/*", "application/*")) } }
-        val input = EditText(this@MainActivity).apply { hint = "Напишите Твиксу..."; setHintTextColor(colMuted); setTextColor(Color.WHITE); background = null; textSize = 15f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
+        val capsule = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = brutalBox(colCard, colCyan, 10f); setPadding(18, 10, 14, 10) }
+        val attachBtn = TextView(this@MainActivity).apply { text = "[+]"; textSize = 15f; typeface = Typeface.MONOSPACE; setTextColor(colCyan); setPadding(6, 8, 14, 8); setOnClickListener { activeProjectForFile = null; pickAttachments.launch(arrayOf("image/*", "text/*", "application/*")) } }
+        val input = EditText(this@MainActivity).apply { hint = "Введи запрос для Твикса..."; setHintTextColor(colMuted); setTextColor(colFrozen); background = null; textSize = 14f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) }
         val sendBtn = TextView(this@MainActivity).apply {
-            text = "↑"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(colBg); gravity = Gravity.CENTER; background = glassBox(colFrozen, colFrozen, 36f); layoutParams = LinearLayout.LayoutParams(72, 72)
+            text = "→"; textSize = 18f; typeface = Typeface.MONOSPACE; setTextColor(colBg); gravity = Gravity.CENTER; background = brutalBox(colFrozen, colOrange, 8f); layoutParams = LinearLayout.LayoutParams(72, 68)
             setOnClickListener {
+                animatePulse(this)
                 val q = input.text.toString().trim()
                 if (q.isNotEmpty() || pendingAttachNames.isNotEmpty()) {
                     val nonImg = pendingAttachNames.drop(pendingImagePaths.size)
@@ -300,26 +414,25 @@ class MainActivity : AppCompatActivity() {
 
     private fun addUserBubble(msgIndex: Int, text: String, imagePaths: List<String>, prefs: SharedPreferences) {
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END; setPadding(64, 8, 0, 8) }
-        val bubble = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = glassBox(colSapphire, colCyan, 28f); setPadding(22, 18, 22, 18) }
+        val bubble = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = brutalBox(colSapphire, colFrozen, 10f); setPadding(20, 16, 20, 16) }
         if (imagePaths.isNotEmpty()) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, if (text.isNotEmpty()) 12 else 0) }
             for (path in imagePaths) BitmapFactory.decodeFile(path)?.let { bmp -> row.addView(ImageView(this).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.CENTER_CROP; layoutParams = LinearLayout.LayoutParams(210, 210).apply { setMargins(0, 0, 10, 0) } }) }
             bubble.addView(HorizontalScrollView(this).apply { addView(row) })
         }
-        if (text.isNotEmpty()) bubble.addView(TextView(this).apply { this.text = text; setTextColor(Color.WHITE); textSize = 15f })
+        if (text.isNotEmpty()) bubble.addView(TextView(this).apply { this.text = text; setTextColor(Color.WHITE); textSize = 14f })
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END; setPadding(0, 6, 4, 0) }
-        fun act(lbl: String, fn: () -> Unit) = TextView(this).apply { this.text = lbl; textSize = 11f; setTextColor(colMuted); setPadding(18, 4, 4, 4); setOnClickListener { fn() } }
-        actions.addView(act("Изменить") {
+        fun act(lbl: String, fn: () -> Unit) = TextView(this).apply { this.text = lbl; textSize = 10f; typeface = Typeface.MONOSPACE; setTextColor(colMuted); setPadding(16, 4, 4, 4); setOnClickListener { fn() } }
+        actions.addView(act("EDIT") {
             val ed = EditText(this).apply { setText(text) }
-            AlertDialog.Builder(this).setTitle("Изменить сообщение").setView(ed).setPositiveButton("Отправить заново") { _, _ ->
+            AlertDialog.Builder(this).setTitle("Изменить сообщение").setView(ed).setPositiveButton("Отправить") { _, _ ->
                 val nt = ed.text.toString().trim()
                 if (nt.isNotEmpty()) { ChatStore.editMessageAndTrimAfter(this, currentChatId, msgIndex, nt); loadChat(currentChatId, prefs); askTwix(nt, prefs) }
             }.setNegativeButton("Отмена", null).show()
         })
-        actions.addView(act("Копировать") { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("User", text)); Toast.makeText(this, "Скопировано", Toast.LENGTH_SHORT).show() })
-        actions.addView(act("Поделиться") { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, "Поделиться")) })
-        actions.addView(act("Удалить") { ChatStore.deleteMessage(this, currentChatId, msgIndex); loadChat(currentChatId, prefs) })
+        actions.addView(act("COPY") { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("User", text)); Toast.makeText(this, "Скопировано", Toast.LENGTH_SHORT).show() })
+        actions.addView(act("DEL") { ChatStore.deleteMessage(this, currentChatId, msgIndex); loadChat(currentChatId, prefs) })
 
         wrap.addView(bubble); wrap.addView(actions); messagesBox.addView(wrap)
         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
@@ -330,28 +443,28 @@ class MainActivity : AppCompatActivity() {
         val imgPrompts = ArtifactPreview.extractImagePrompts(cleanNoSave)
         val pureText = ArtifactPreview.stripTagsAndCode(cleanNoSave)
 
-        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 10, 24, 14) }
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 10, 20, 14) }
         if (pureText.isNotEmpty()) {
-            wrap.addView(TextView(this).apply { text = pureText; setTextColor(colFrozen); textSize = 15f; setLineSpacing(6f, 1f) })
+            wrap.addView(TextView(this).apply { text = pureText; setTextColor(colFrozen); textSize = 14f; setLineSpacing(6f, 1f) })
         }
 
         for (block in blocks) {
             val fileCard = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                background = glassBox(colGlass, colCyan, 20f); setPadding(22, 18, 22, 18)
+                background = brutalBox(colCard, colOrange, 10f); setPadding(22, 18, 22, 18)
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 12, 0, 6) }
-                setOnClickListener { ArtifactPreview.openWindow(this@MainActivity, block) { b -> pendingExportBlock = b; exportFileLauncher.launch(b.fileName) } }
+                setOnClickListener { animatePulse(this); ArtifactPreview.openWindow(this@MainActivity, block) { b -> pendingExportBlock = b; exportFileLauncher.launch(b.fileName) } }
             }
             val icon = when { block.is3D -> "🧊"; block.isInteractive -> "🌐"; else -> "📄" }
-            fileCard.addView(TextView(this).apply { text = "$icon  ${block.fileName}"; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; textSize = 14f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
-            fileCard.addView(TextView(this).apply { text = "Открыть →"; setTextColor(colCyan); textSize = 12f; typeface = Typeface.DEFAULT_BOLD })
+            fileCard.addView(TextView(this).apply { text = "$icon  ${block.fileName}"; setTextColor(colFrozen); typeface = Typeface.MONOSPACE; textSize = 13f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+            fileCard.addView(TextView(this).apply { text = "PREVIEW →"; setTextColor(colOrange); textSize = 11f; typeface = Typeface.MONOSPACE })
             wrap.addView(fileCard)
         }
 
         if (imgPrompts.isNotEmpty()) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 12, 0, 6) }
             imgPrompts.forEachIndexed { idx, p ->
-                val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; layoutParams = LinearLayout.LayoutParams(320, 320).apply { setMargins(0, 0, 12, 0) }; setBackgroundColor(colIndigo) }
+                val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; layoutParams = LinearLayout.LayoutParams(340, 340).apply { setMargins(0, 0, 12, 0) }; setBackgroundColor(colIndigo) }
                 row.addView(iv)
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
@@ -365,9 +478,10 @@ class MainActivity : AppCompatActivity() {
             }
             wrap.addView(HorizontalScrollView(this).apply { addView(row) })
         }
+
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 8, 0, 0) }
-        fun act(lbl: String, fn: () -> Unit) = TextView(this).apply { text = lbl; textSize = 11f; setTextColor(colMuted); setPadding(0, 4, 22, 4); setOnClickListener { fn() } }
-        actions.addView(act("🔄 Заново") {
+        fun act(lbl: String, fn: () -> Unit) = TextView(this).apply { text = lbl; textSize = 10f; typeface = Typeface.MONOSPACE; setTextColor(colMuted); setPadding(0, 4, 20, 4); setOnClickListener { fn() } }
+        actions.addView(act("↻ RETRY") {
             val session = ChatStore.getChats(this).find { it.id == currentChatId } ?: return@act
             val prevUserIdx = (msgIndex - 1).coerceAtLeast(0)
             if (prevUserIdx < session.messages.length()) {
@@ -376,18 +490,17 @@ class MainActivity : AppCompatActivity() {
                 loadChat(currentChatId, prefs); askTwix(uTxt, prefs)
             }
         })
-        actions.addView(act("Изменить") {
-            val ed = EditText(this).apply { setText(cleanNoSave) }
-            AlertDialog.Builder(this).setTitle("Изменить ответ").setView(ed).setPositiveButton("Сохранить") { _, _ ->
-                ChatStore.updateSingleMessage(this, currentChatId, msgIndex, ed.text.toString()); loadChat(currentChatId, prefs)
-            }.setNegativeButton("Отмена", null).show()
+        actions.addView(act("CONTINUE →") {
+            val contPrompt = "Продолжи код ровно с того места, где оборвался предыдущий ответ, не повторяй начало"
+            ChatStore.appendMessage(this, currentChatId, "user", contPrompt)
+            loadChat(currentChatId, prefs); askTwix(contPrompt, prefs)
         })
-        actions.addView(act("Копировать") { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Twix", cleanNoSave)); Toast.makeText(this, "Скопировано", Toast.LENGTH_SHORT).show() })
-        actions.addView(act("Поделиться") { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, cleanNoSave) }, "Поделиться")) })
-        actions.addView(act("Удалить") { ChatStore.deleteMessage(this, currentChatId, msgIndex); loadChat(currentChatId, prefs) })
+        actions.addView(act("COPY") { (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Twix", cleanNoSave)); Toast.makeText(this, "Скопировано", Toast.LENGTH_SHORT).show() })
+        actions.addView(act("DEL") { ChatStore.deleteMessage(this, currentChatId, msgIndex); loadChat(currentChatId, prefs) })
 
         wrap.addView(actions); messagesBox.addView(wrap); chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
+
     private fun getKeyForProvider(prefs: SharedPreferences, provIdx: Int): String {
         val specific = prefs.getString("key_prov_$provIdx", "") ?: ""
         if (specific.isNotEmpty()) return specific.trim()
@@ -399,26 +512,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun saveKeyForProvider(prefs: SharedPreferences, provIdx: Int, rawInput: String) {
-        val clean = rawInput.trim().replace("\\s+".toRegex(), "").replace("\"", "")
-        val rgIdx = clean.indexOf("rgk-")
-        val aqIdx = clean.indexOf("AQ.")
-
-        if (aqIdx != -1 && rgIdx != -1) {
-            val gKey = if (aqIdx < rgIdx) clean.substring(aqIdx, rgIdx) else clean.substring(aqIdx)
-            val rKey = if (aqIdx < rgIdx) clean.substring(rgIdx) else clean.substring(rgIdx, aqIdx)
-            prefs.edit()
-                .putString("key_prov_0", gKey)
-                .putString("key_prov_1", rKey)
-                .apply()
-        } else {
-            prefs.edit()
-                .putString("key_prov_$provIdx", clean)
-                .apply()
-        }
-    }
-
-        private fun getBaseUrl(provIdx: Int, key: String): String {
+    private fun getBaseUrl(prefs: SharedPreferences, provIdx: Int): String {
         val gHost = "generativelanguage." + "googleapis.com"
         val rgHost = "rgrouter" + ".ru"
         val orHost = "openrouter" + ".ai"
@@ -427,16 +521,26 @@ class MainActivity : AppCompatActivity() {
             0 -> "https://$gHost/v1beta/openai"
             1 -> "https://$rgHost/v1"
             2 -> "https://$orHost/api/v1"
-            else -> "https://$grHost/openai/v1"
+            3 -> "https://$grHost/openai/v1"
+            4 -> (prefs.getString("custom_url_1", "") ?: "").trim().removeSuffix("/")
+            else -> (prefs.getString("custom_url_2", "") ?: "").trim().removeSuffix("/")
         }
-        }
-            private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
+    }
+    private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
         val provIdx = prefs.getInt("provider_idx", 0)
         val key = getKeyForProvider(prefs, provIdx)
+        val baseUrl = getBaseUrl(prefs, provIdx)
 
-        if (key.isBlank()) {
+        if (provIdx >= 4 && baseUrl.isBlank()) {
             loadedModels.clear()
-            loadedModels.add("Введи ключ в Настройках")
+            loadedModels.add("Укажи URL в SYS")
+            modelAdapter.notifyDataSetChanged()
+            return
+        }
+
+        if (key.isBlank() && provIdx < 4) {
+            loadedModels.clear()
+            loadedModels.add("Введи ключ в SYS")
             modelAdapter.notifyDataSetChanged()
             return
         }
@@ -451,11 +555,11 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val baseUrl = getBaseUrl(provIdx, key)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val req = Request.Builder().url("$baseUrl/models").addHeader("Authorization", "Bearer $key").build()
-                client.newCall(req).execute().use { r ->
+                val reqB = Request.Builder().url("$baseUrl/models")
+                if (key.isNotEmpty()) reqB.addHeader("Authorization", "Bearer $key")
+                client.newCall(reqB.build()).execute().use { r ->
                     val bodyStr = r.body?.string()?.trim() ?: ""
                     if (r.isSuccessful) {
                         val arr = if (bodyStr.startsWith("[")) JSONArray(bodyStr)
@@ -468,7 +572,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         withContext(Dispatchers.Main) {
                             loadedModels.clear()
-                            if (list.isEmpty()) loadedModels.add("Нет доступных моделей") else loadedModels.addAll(list)
+                            if (list.isEmpty()) loadedModels.add("Нет моделей") else loadedModels.addAll(list)
                             modelAdapter.notifyDataSetChanged()
                             val savedModel = prefs.getString("selected_model_$provIdx", "")
                             if (loadedModels.isNotEmpty()) modelSpinner.setSelection(loadedModels.indexOf(savedModel).coerceAtLeast(0))
@@ -483,7 +587,36 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-        val baseUrl = getBaseUrl(provIdx, key)
+    private fun askTwix(prompt: String, prefs: SharedPreferences) {
+        val provIdx = prefs.getInt("provider_idx", 0)
+        val key = getKeyForProvider(prefs, provIdx)
+        val baseUrl = getBaseUrl(prefs, provIdx)
+
+        if (baseUrl.isBlank()) { Toast.makeText(this, "Укажи URL в SYS", Toast.LENGTH_SHORT).show(); return }
+        if (key.isBlank() && provIdx < 4) { Toast.makeText(this, "Введи API-ключ в SYS", Toast.LENGTH_SHORT).show(); return }
+
+        val model = (modelSpinner.selectedItem as? String)?.takeIf { it.isNotBlank() } ?: prefs.getString("selected_model_$provIdx", "") ?: ""
+        if (model.isBlank() || model.startsWith("Введи") || model.startsWith("Нет") || model.startsWith("Укажи")) {
+            Toast.makeText(this, "Выбери модель сверху", Toast.LENGTH_SHORT).show(); return
+        }
+        prefs.edit().putString("selected_model_$provIdx", model).apply()
+
+        val session = ChatStore.getChats(this).find { it.id == currentChatId }
+        val proj = if (session?.projectId != null) ChatStore.getProjects(this).find { it.id == session.projectId } else null
+        val pBlock = if (proj != null) "\nПРОЕКТ (${proj.name}):\n${proj.rules}\n" + proj.files.joinToString("\n") { "=== ${it.name} ===\n${it.content}" } + ChatStore.getProjectSharedHistory(this, proj.id, currentChatId) else ""
+        val sys = VaultManager.systemPrompt + "\nВАЖНО: Никогда не обрывай HTML, CSS, JS и 3D-код на середине — пиши полный, завершённый код от начала до конца без сокращений.\n" + VaultManager.readMemoryCompact(this) + pBlock
+
+        val imgsB64 = pendingImagesB64.toList()
+        val imgsPaths = pendingImagePaths.toList()
+        val filesTxt = pendingFileTexts.joinToString("\n\n")
+        val docsSnapshot = pendingDocs.toList()
+        clearAttachment()
+
+        val loaderView = PulseLoaderView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 84) }
+        val streamTv = TextView(this).apply { setTextColor(colFrozen); textSize = 14f; setLineSpacing(6f, 1f); setPadding(0, 10, 20, 14); visibility = View.GONE }
+        messagesBox.addView(loaderView); messagesBox.addView(streamTv)
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+
         val chatUrl = if (provIdx == 0 && key.startsWith("AIza")) "$baseUrl/chat/completions?key=$key" else "$baseUrl/chat/completions"
 
         CoroutineScope(Dispatchers.IO).launch {
@@ -495,7 +628,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", finalSys))
                 val hist = session?.messages ?: JSONArray()
-                for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
+                for (h in (hist.length() - 16).coerceAtLeast(0) until hist.length() - 1) {
                     val item = hist.getJSONObject(h)
                     val cleanH = item.getString("text").replace("\u0000", "")
                     if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
@@ -507,12 +640,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else fullPrompt
 
-                val payload = JSONObject().put("model", model).put("messages", msgs.put(JSONObject().put("role", "user").put("content", uContent))).put("stream", true).put("max_tokens", 8192).apply {
+                val payload = JSONObject().put("model", model).put("messages", msgs.put(JSONObject().put("role", "user").put("content", uContent))).put("stream", true).put("max_tokens", 32768).apply {
                     if (!useReasoning && provIdx != 0) put("reasoning_effort", "none")
                 }
 
                 val reqB = Request.Builder().url(chatUrl).post(payload.toString().toRequestBody("application/json".toMediaType()))
-                if (!(provIdx == 0 && key.startsWith("AIza"))) reqB.addHeader("Authorization", "Bearer $key")
+                if (key.isNotEmpty() && !(provIdx == 0 && key.startsWith("AIza"))) reqB.addHeader("Authorization", "Bearer $key")
 
                 client.newCall(reqB.build()).execute().use { r ->
                     if (!r.isSuccessful) {
@@ -533,7 +666,7 @@ class MainActivity : AppCompatActivity() {
                                     val previewNow = ArtifactPreview.stripTagsAndCode(VaultManager.cleanReply(fullAcc.toString()))
                                     withContext(Dispatchers.Main) {
                                         if (loaderView.visibility == View.VISIBLE) { loaderView.visibility = View.GONE; streamTv.visibility = View.VISIBLE }
-                                        streamTv.text = previewNow.ifEmpty { "Генерирую..." }
+                                        streamTv.text = previewNow.ifEmpty { "Генерирую код (${fullAcc.length} симв.)..." }
                                         chatScroll.fullScroll(View.FOCUS_DOWN)
                                     }
                                 }
@@ -543,45 +676,37 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 errText = "Сеть: ${e.message}"
-            
-                        withContext(Dispatchers.Main) {
-                messagesBox.removeView(loaderView)
-                messagesBox.removeView(streamTv)
-                val p = getSharedPreferences("twix_prefs", MODE_PRIVATE)
+            }
+
+            withContext(Dispatchers.Main) {
+                messagesBox.removeView(loaderView); messagesBox.removeView(streamTv)
                 val finalAns = fullAcc.toString()
                 if (finalAns.isNotEmpty()) {
                     ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", finalAns)
-                    loadChat(currentChatId, p)
-                    val saved = VaultManager.autoUpsertNode(this@MainActivity, finalAns, imgsPaths, emptyList())
+                    loadChat(currentChatId, prefs)
+                    val saved = VaultManager.autoUpsertNode(this@MainActivity, finalAns, imgsPaths, docsSnapshot)
                     if (saved != null) Toast.makeText(this@MainActivity, saved, Toast.LENGTH_SHORT).show()
                 } else {
                     ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", errText.ifEmpty { "Пустой ответ от модели." })
-                    loadChat(currentChatId, p)
+                    loadChat(currentChatId, prefs)
                 }
             }
         }
     }
-
-
-
     private fun buildObs() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(12, 12, 12, 12)
+        orientation = LinearLayout.VERTICAL; background = brutalBox(colCard, colCyan, 10f); setPadding(12, 12, 12, 12)
         graphView = GraphView(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(-1, -1) }
         addView(graphView)
     }
 
-    private fun buildSet(prefs: SharedPreferences) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(24, 24, 24, 24)
-        addView(TextView(this@MainActivity).apply { text = "Провайдер ИИ (переключается вручную)"; setTextColor(colMuted); textSize = 12f; setPadding(0, 0, 0, 8) })
+    private fun buildSet(prefs: SharedPreferences) = ScrollView(this).apply {
+        val box = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; background = brutalBox(colCard, colIndigo, 12f); setPadding(22, 22, 22, 22) }
+
+        box.addView(TextView(this@MainActivity).apply { text = "ACTIVE PROVIDER // ВЫБОР СПИСКА МОДЕЛЕЙ"; setTextColor(colCyan); textSize = 11f; typeface = Typeface.MONOSPACE; setPadding(0, 0, 0, 8) })
 
         val keyEd = EditText(this@MainActivity).apply {
-            hint = "Вставь API-ключ для выбранного провайдера"
-            setHintTextColor(colMuted)
-            setTextColor(Color.WHITE)
-            background = glassBox(colBg, colIndigo, 18f)
-            setPadding(22, 18, 22, 18)
-            setText(getKeyForProvider(prefs, prefs.getInt("provider_idx", 0)))
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 14, 0, 0) }
+            hint = "API-ключ для выбранного провайдера"; setHintTextColor(colMuted); setTextColor(colFrozen); background = brutalBox(colBg, colIndigo, 8f); setPadding(20, 14, 20, 14)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 10, 0, 14) }
         }
 
         val provSpin = Spinner(this@MainActivity).apply {
@@ -597,54 +722,77 @@ class MainActivity : AppCompatActivity() {
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
         }
+        box.addView(provSpin)
+        box.addView(keyEd)
 
-        addView(provSpin)
-        addView(keyEd)
-        addView(TextView(this@MainActivity).apply {
-            text = "Сохранить ключ и загрузить модели"
-            gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(colBg)
-            background = glassBox(colFrozen, colFrozen, 18f)
-            setPadding(0, 18, 0, 18)
-            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 16, 0, 16) }
+        box.addView(TextView(this@MainActivity).apply { text = "CUSTOM ENDPOINTS // 2 НЕЗАВИСИМЫХ URL"; setTextColor(colOrange); textSize = 11f; typeface = Typeface.MONOSPACE; setPadding(0, 8, 0, 6) })
+
+        val url1Ed = EditText(this@MainActivity).apply {
+            hint = "URL #1 (например .../v1)"; setHintTextColor(colMuted); setTextColor(colCyan); background = brutalBox(colBg, colIndigo, 8f); setPadding(18, 12, 18, 12)
+            setText(prefs.getString("custom_url_1", ""))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 4, 0, 6) }
+        }
+        val key1Ed = EditText(this@MainActivity).apply {
+            hint = "Ключ для URL #1 (если нужен)"; setHintTextColor(colMuted); setTextColor(colFrozen); background = brutalBox(colBg, colIndigo, 8f); setPadding(18, 12, 18, 12)
+            setText(prefs.getString("key_prov_4", ""))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, 12) }
+        }
+
+        val url2Ed = EditText(this@MainActivity).apply {
+            hint = "URL #2 (второй сервер .../v1)"; setHintTextColor(colMuted); setTextColor(colCyan); background = brutalBox(colBg, colIndigo, 8f); setPadding(18, 12, 18, 12)
+            setText(prefs.getString("custom_url_2", ""))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 4, 0, 6) }
+        }
+        val key2Ed = EditText(this@MainActivity).apply {
+            hint = "Ключ для URL #2 (если нужен)"; setHintTextColor(colMuted); setTextColor(colFrozen); background = brutalBox(colBg, colIndigo, 8f); setPadding(18, 12, 18, 12)
+            setText(prefs.getString("key_prov_5", ""))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 0, 0, 14) }
+        }
+
+        box.addView(url1Ed); box.addView(key1Ed); box.addView(url2Ed); box.addView(key2Ed)
+
+        box.addView(TextView(this@MainActivity).apply {
+            text = "SAVE ALL & LOAD MODELS"; gravity = Gravity.CENTER; typeface = Typeface.MONOSPACE; textSize = 12f; setTextColor(colBg)
+            background = brutalBox(colFrozen, colOrange, 8f); setPadding(0, 18, 0, 18)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 6, 0, 18) }
             setOnClickListener {
+                animatePulse(this)
                 val curProv = provSpin.selectedItemPosition
-                saveKeyForProvider(prefs, curProv, keyEd.text.toString())
-                keyEd.setText(getKeyForProvider(prefs, curProv))
+                val ed = prefs.edit()
+                    .putString("custom_url_1", url1Ed.text.toString().trim())
+                    .putString("key_prov_4", key1Ed.text.toString().trim())
+                    .putString("custom_url_2", url2Ed.text.toString().trim())
+                    .putString("key_prov_5", key2Ed.text.toString().trim())
+                if (curProv < 4) ed.putString("key_prov_$curProv", keyEd.text.toString().trim())
+                ed.apply()
                 fetchModelsFromApi(prefs, silent = false)
             }
         })
 
         val portalRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
         portalRow.addView(TextView(this@MainActivity).apply {
-            text = "▶ Запустить портал"
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            background = glassBox(colSapphire, colCyan, 18f)
-            setPadding(0, 18, 0, 18)
+            text = "▶ START PORTAL"; gravity = Gravity.CENTER; textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(Color.WHITE)
+            background = brutalBox(colSapphire, colCyan, 8f); setPadding(0, 16, 0, 16)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(0, 0, 8, 0) }
             setOnClickListener {
+                animatePulse(this)
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101)
-                } else {
-                    launchPortalSafely()
-                }
+                } else launchPortalSafely()
             }
         })
         portalRow.addView(TextView(this@MainActivity).apply {
-            text = "■ Выключить портал"
-            gravity = Gravity.CENTER
-            setTextColor(colFrozen)
-            background = glassBox(colIndigo, colSapphire, 18f)
-            setPadding(0, 18, 0, 18)
+            text = "■ STOP PORTAL"; gravity = Gravity.CENTER; textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(colFrozen)
+            background = brutalBox(colIndigo, colOrange, 8f); setPadding(0, 16, 0, 16)
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(8, 0, 0, 0) }
             setOnClickListener {
+                animatePulse(this)
                 stopService(Intent(this@MainActivity, OverlayService::class.java))
                 Toast.makeText(this@MainActivity, "Портал выключен", Toast.LENGTH_SHORT).show()
             }
         })
-        addView(portalRow)
+        box.addView(portalRow)
+        addView(box)
     }
 
     private fun launchPortalSafely() {
@@ -653,6 +801,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshObsidian() { if (::graphView.isInitialized) graphView.reload() }
-    private fun glassBox(fill: Int, strokeCol: Int, radius: Float) = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; cornerRadius = radius; setColor(fill); setStroke(2, strokeCol) }
-}
+    private fun brutalBox(fill: Int, strokeCol: Int, radius: Float) = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; cornerRadius = radius; setColor(fill); setStroke(2, strokeCol) }
 
+    class PixelGridBackdropView(context: Context) : View(context) {
+        private val linePaint = Paint().apply { color = Color.parseColor("#18D9FCED"); strokeWidth = 1f }
+        private val crossPaint = Paint().apply { color = Color.parseColor("#55FF5E1A"); strokeWidth = 2f }
+        private var pulseAlpha = 60
+
+        init {
+            ValueAnimator.ofInt(30, 130).apply {
+                duration = 2400; repeatCount = ValueAnimator.INFINITE; repeatMode = ValueAnimator.REVERSE
+                interpolator = LinearInterpolator()
+                addUpdateListener { pulseAlpha = it.animatedValue as Int; crossPaint.alpha = pulseAlpha; invalidate() }
+                start()
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val step = 120f
+            var x = step
+            while (x < width) {
+                canvas.drawLine(x, 0f, x, height.toFloat(), linePaint)
+                var y = step
+                while (y < height) {
+                    if (((x + y).toInt() / 120) % 3 == 0) {
+                        canvas.drawLine(x - 6f, y, x + 6f, y, crossPaint)
+                        canvas.drawLine(x, y - 6f, x, y + 6f, crossPaint)
+                    }
+                    y += step
+                }
+                x += step
+            }
+        }
+    }
+}
