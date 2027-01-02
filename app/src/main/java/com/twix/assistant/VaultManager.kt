@@ -31,6 +31,8 @@ object VaultManager {
     fun cleanReply(text: String): String {
         return text
             .replace(Regex("\\[SAVE:[^\\]]*\\]?"), "")
+            .replace(Regex("\\[EDIT_MEM:[^\\]]*\\]?"), "")
+            .replace(Regex("\\[DEL_MEM:[^\\]]*\\]?"), "")
             .replace(Regex("\\]\\s*#[а-яА-Яa-zA-Z0-9_\\s#-]+$"), "")
             .trim()
     }
@@ -103,7 +105,6 @@ object VaultManager {
         }
         prefs(ctx).edit().putString("nodes", arr.toString()).apply()
     }
-
     fun upsertManualNode(ctx: Context, node: GraphNode) {
         val nodes = getNodes(ctx)
         val idx = nodes.indexOfFirst { it.id == node.id }
@@ -148,9 +149,9 @@ object VaultManager {
     fun readMemoryCompact(ctx: Context): String {
         val nodes = getNodes(ctx)
         if (nodes.isEmpty()) return ""
-        val sb = StringBuilder("КАРТОЧКИ В ГРАФЕ (используй точные имена в [[Имя]] для связей):\n")
-        for (n in nodes.takeLast(18)) {
-            sb.append("• [[${n.title}]] (${n.folder} / ${n.layer}): ${n.content.take(120)}\n")
+        val sb = StringBuilder("КАРТОЧКИ В ГРАФЕ (используй точные имена для [[Связей]], [EDIT_MEM] и [DEL_MEM]):\n")
+        for (n in nodes.takeLast(40)) {
+            sb.append("• [[${n.title}]] (${n.folder} / ${n.layer}): ${n.content.take(180)}\n")
         }
         return sb.toString()
     }
@@ -161,6 +162,37 @@ object VaultManager {
         imagePaths: List<String> = emptyList(),
         attachedDocs: List<AttachedDoc> = emptyList()
     ): String? {
+        // 1. Обработка удаления из памяти [DEL_MEM: Название]
+        val delMatch = Regex("\\[DEL_MEM:\\s*([^\\]]+)\\]").find(replyText)
+        if (delMatch != null) {
+            val targetTitle = delMatch.groupValues[1].trim().removePrefix("[[").removeSuffix("]]").replace("_", " ")
+            val nodes = getNodes(ctx)
+            val found = nodes.find { it.title.equals(targetTitle, ignoreCase = true) }
+                ?: nodes.find { it.title.contains(targetTitle, ignoreCase = true) }
+            if (found != null) {
+                deleteNode(ctx, found.id)
+                return "Удалено из памяти: ${found.title}"
+            }
+        }
+
+        // 2. Обработка редактирования памяти [EDIT_MEM: Название | Новый текст]
+        val editMatch = Regex("\\[EDIT_MEM:\\s*([^|]+)\\|\\s*([^\\]]+)\\]").find(replyText)
+        if (editMatch != null) {
+            val targetTitle = editMatch.groupValues[1].trim().removePrefix("[[").removeSuffix("]]").replace("_", " ")
+            val newContent = editMatch.groupValues[2].trim()
+            val nodes = getNodes(ctx)
+            val idx = nodes.indexOfFirst { it.title.equals(targetTitle, ignoreCase = true) }
+                .takeIf { it != -1 }
+                ?: nodes.indexOfFirst { it.title.contains(targetTitle, ignoreCase = true) }
+            if (idx != -1 && newContent.isNotEmpty()) {
+                val old = nodes[idx]
+                nodes[idx] = old.copy(content = newContent, updatedAt = System.currentTimeMillis())
+                saveNodes(ctx, nodes)
+                return "Изменена карточка: ${old.title}"
+            }
+        }
+
+        // 3. Обработка добавления/дополнения [SAVE: ...]
         val meta = Regex("\\[SAVE:\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^\\]]+)\\]").find(replyText) ?: return null
         val folderName = meta.groupValues[1].trim().takeIf { folders.contains(it) } ?: "02_Библиотека_дизайна"
         val layerName = meta.groupValues[2].trim().ifEmpty { "Общий" }
@@ -225,8 +257,7 @@ object VaultManager {
             return "В граф: $title"
         }
     }
-
-       val systemPrompt = """
+    val systemPrompt = """
         Ты — Твикс, персональный ИИ-напарник и креативный директор (дизайн, геймдев, веб-разработка, визуальное искусство и общение). Общайся на «ты» живо, без канцелярита и занудства.
         Правила:
         1. НИКОГДА не подлизывайся, имей своё мнение. Не выдумывай факты — опирайся на предоставленный контекст или память.
@@ -251,4 +282,6 @@ object VaultManager {
              или [DEL_MEM: Точное название карточки]
         5. ПОИСК В ИНТЕРНЕТЕ: У тебя ЕСТЬ выход в интернет через встроенный поисковик приложения. Если в системном контексте переданы результаты поиска — отвечай по ним.
     """.trimIndent()
+}
+
          
