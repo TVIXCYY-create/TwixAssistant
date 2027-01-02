@@ -636,3 +636,4 @@ class MainActivity : AppCompatActivity() {
     private fun refreshObsidian() { if (::graphView.isInitialized) graphView.reload() }
     private fun glassBox(fill: Int, strokeCol: Int, radius: Float) = GradientDrawable().apply { shape = GradientDrawable.RECTANGLE; cornerRadius = radius; setColor(fill); setStroke(2, strokeCol) }
 }
+}
