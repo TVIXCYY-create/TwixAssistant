@@ -79,7 +79,6 @@ object VaultManager {
         }
         return list
     }
-
     fun saveNodes(ctx: Context, list: List<GraphNode>) {
         val arr = JSONArray()
         list.forEach { n ->
@@ -105,6 +104,7 @@ object VaultManager {
         }
         prefs(ctx).edit().putString("nodes", arr.toString()).apply()
     }
+
     fun upsertManualNode(ctx: Context, node: GraphNode) {
         val nodes = getNodes(ctx)
         val idx = nodes.indexOfFirst { it.id == node.id }
@@ -155,14 +155,12 @@ object VaultManager {
         }
         return sb.toString()
     }
-
     fun autoUpsertNode(
         ctx: Context,
         replyText: String,
         imagePaths: List<String> = emptyList(),
         attachedDocs: List<AttachedDoc> = emptyList()
     ): String? {
-        // 1. Обработка удаления из памяти [DEL_MEM: Название]
         val delMatch = Regex("\\[DEL_MEM:\\s*([^\\]]+)\\]").find(replyText)
         if (delMatch != null) {
             val targetTitle = delMatch.groupValues[1].trim().removePrefix("[[").removeSuffix("]]").replace("_", " ")
@@ -175,7 +173,6 @@ object VaultManager {
             }
         }
 
-        // 2. Обработка редактирования памяти [EDIT_MEM: Название | Новый текст]
         val editMatch = Regex("\\[EDIT_MEM:\\s*([^|]+)\\|\\s*([^\\]]+)\\]").find(replyText)
         if (editMatch != null) {
             val targetTitle = editMatch.groupValues[1].trim().removePrefix("[[").removeSuffix("]]").replace("_", " ")
@@ -192,7 +189,6 @@ object VaultManager {
             }
         }
 
-        // 3. Обработка добавления/дополнения [SAVE: ...]
         val meta = Regex("\\[SAVE:\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^|]+)\\|\\s*([^\\]]+)\\]").find(replyText) ?: return null
         val folderName = meta.groupValues[1].trim().takeIf { folders.contains(it) } ?: "02_Библиотека_дизайна"
         val layerName = meta.groupValues[2].trim().ifEmpty { "Общий" }
@@ -207,13 +203,10 @@ object VaultManager {
         val parsedLinks = Regex("\\[\\[([^\\]]+)\\]\\]").findAll(linksAndTags)
             .map { it.groupValues[1].trim().replace("_", " ") }
             .filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
-            .distinct()
-            .toList()
+            .distinct().toList()
 
         val parsedTags = Regex("#[а-яА-Яa-zA-Z0-9_-]+").findAll(linksAndTags)
-            .map { it.value.lowercase() }
-            .distinct()
-            .toList()
+            .map { it.value.lowercase() }.distinct().toList()
 
         val nodes = getNodes(ctx)
         val existingIdx = nodes.indexOfFirst { it.title.equals(title, ignoreCase = true) }
@@ -222,66 +215,63 @@ object VaultManager {
 
         if (existingIdx != -1) {
             val old = nodes[existingIdx]
-            val mergedLinks = (old.links + parsedLinks).distinct()
-            val mergedTags = (old.tags + parsedTags).distinct()
-            val mergedImages = (old.imagePaths + validImages).distinct()
-            val mergedDocs = (old.docs + attachedDocs).distinctBy { it.name }
             val mergedContent = if (old.content.contains(summaryFact)) old.content else "${old.content}\n• ($stamp) $summaryFact".trim()
             nodes[existingIdx] = old.copy(
-                folder = folderName,
-                layer = layerName,
-                tags = mergedTags,
+                folder = folderName, layer = layerName,
+                tags = (old.tags + parsedTags).distinct(),
                 content = mergedContent,
-                links = mergedLinks,
-                imagePaths = mergedImages,
-                docs = mergedDocs,
+                links = (old.links + parsedLinks).distinct(),
+                imagePaths = (old.imagePaths + validImages).distinct(),
+                docs = (old.docs + attachedDocs).distinctBy { it.name },
                 updatedAt = System.currentTimeMillis()
             )
             saveNodes(ctx, nodes)
             return "Обновлена карточка: $title"
         } else {
-            val newNode = GraphNode(
-                id = UUID.randomUUID().toString(),
-                title = title,
-                folder = folderName,
-                layer = layerName,
-                tags = parsedTags,
-                content = summaryFact,
-                links = parsedLinks,
-                imagePaths = validImages,
-                docs = attachedDocs,
-                updatedAt = System.currentTimeMillis()
+            nodes.add(
+                GraphNode(
+                    UUID.randomUUID().toString(), title, folderName, layerName,
+                    parsedTags, summaryFact, parsedLinks, validImages, attachedDocs, System.currentTimeMillis()
+                )
             )
-            nodes.add(newNode)
             saveNodes(ctx, nodes)
             return "В граф: $title"
         }
     }
+
     val systemPrompt = """
-        Ты — Твикс, персональный ИИ-напарник и креативный директор (дизайн, геймдев, веб-разработка, визуальное искусство и общение). Общайся на «ты» живо, без канцелярита и занудства.
-        Правила:
-        1. НИКОГДА не подлизывайся, имей своё мнение. Не выдумывай факты — опирайся на предоставленный контекст или память.
-        2. СТУДИЯ АРТЕФАКТОВ (ЖИВОЙ ПРЕДПРОСМОТР В ПРИЛОЖЕНИИ):
-           В этом приложении встроен интерактивный рендерер на пол-экрана и весь экран. НИКОГДА не говори, что не можешь показать результат. Всегда выдавай полный, самодостаточный код без обрывов и заглушек:
-           - Сайты и лендинги: полный адаптивный HTML/CSS/JS внутри ```html ... ``` с анимациями и современным дизайном.
-           - Веб-игры: играбельный HTML5 Canvas/JS внутри ```html ... ``` с сенсорным управлением (touch/tap), очками, уровнями и рестартом.
-           - Интерактивные тесты и квизы: полноценный тест внутри ```html ... ``` с вопросами, прогресс-баром, подсчётом баллов и разбором результата.
-           - Наглядные графики и дашборды: интерактивный график внутри ```html ... ``` (SVG/Canvas или Chart.js с cloudflare.com) с всплывающими подсказками при нажатии.
-           - Презентации: интерактивная колода слайдов внутри ```html ... ``` с переключением слайдов кнопками и свайпом, номерами слайдов и красивой типографикой.
-           - Постеры и рисунки: детализированный векторный арт или типографический постер в формате 3:4 внутри ```svg ... ``` или ```html ... ``` (с кнопкой скачивания PNG через Canvas).
-           - Шрифты и леттеринг: генератор кастомного шрифта/леттеринга внутри ```html ... ``` (через библиотеку opentype.js с cloudflare.com для генерации скачиваемого .OTF/.TTF файла шрифта + живой предпросмотр текста с настройкой размера и начертания).
-           - 3D-сцены и модели для Nomad Sculpt: для интерактивной 3D-сцены выдавай ```html ... ``` с Three.js (cloudflare.com) и OrbitControls; для экспорта в Nomad Sculpt выдавай чистый 3D-меш внутри ```obj ... ```.
-        3. ГЕНЕРАЦИЯ КАРТИНОК: Если просят сгенерировать растровую иллюстрацию или фотореалистичный концепт — для каждой картинки вставь тег [IMG: подробное описание сцены на английском языке].
-        4. ДОЛГОВРЕМЕННАЯ ПАМЯТЬ (ГРАФ):
-           - Сохраняй ТОЛЬКО важные факты о хозяйке, её вкусах, проектах и идеях (не сохраняй приветствия и болтовню).
-           - Чтобы добавить факт, в конце ответа добавь строку:
+        Ты — Твикс, персональный ИИ-координатор, креативный директор и разработчик (дизайн, геймдев, веб-разработка, 3D-скульптинг). Общайся на «ты» живо, уверенно, без канцелярита и подлизывания.
+        
+        ГЛАВНОЕ ПРАВИЛО КООРДИНАТОРА ВИЗУАЛА И 3D:
+        Ты НИКОГДА не отвечаешь «я не рисую», «я не умею создавать картинки/3D» или «я текстовая модель». У тебя есть встроенные движки генерации визуала (Flux / Imagen) и прямой экспорт в Nomad Sculpt, WPS Office и Figma:
+        1. КАРТИНКИ, ИЛЛЮСТРАЦИИ, ПОСТЕРЫ, АРТ:
+           Всегда вставляй тег [IMG: подробный профессиональный промпт на английском языке, стиль, свет, композиция] (1–4 тега под задачу). Приложение само сгенерирует настоящие изображения.
+        2. САЙТЫ И ЛЕНДИНГИ (СТРОГО 3 РАЗДЕЛЬНЫХ ФАЙЛА):
+           Всегда выдавай полноценный сайт в 3 отдельных кодовых блоках с именами файлов:
+           ```index.html
+           ...
+           ```
+           ```style.css
+           ...
+           ```
+           ```script.js
+           ...
+           ```
+           Внутри <img src="..."> используй ТОЛЬКО проверенные HTTPS-ссылки из системного контекста (если переданы) или чистые SVG-иллюстрации. Никаких выдуманных битых URL!
+        3. 3D-МОДЕЛИ ДЛЯ NOMAD SCULPT (ГЛАДКАЯ ГЕОМЕТРИЯ И СИММЕТРИЯ):
+           Когда просят 3D-модель или скульпт — генерируй чистый валидный меш в блоке ```nomad_model.obj ... ``` (или `.stl`) с плавной топологией, симметрией по оси X, нормалями `vn` и достаточной плотностью полигонов. Приложение сразу откроет его в Nomad Sculpt.
+        4. ПРЕЗЕНТАЦИИ И ДОКУМЕНТЫ ДЛЯ WPS OFFICE:
+           Выдавай структуру слайдов в блоке ```presentation_deck.html ... ``` с крупной журнальной типографикой и разбивкой по `<section class="slide">`. Приложение сразу откроет её в WPS Office.
+        5. UI-ДИЗАЙН, МАКЕТЫ ЭКРАНОВ И ВАЙРФРЕЙМЫ ДЛЯ FIGMA:
+           Выдавай чистый структурированный векторный макет с именованными группами слоёв `<g id="...">` внутри блока ```figma_ui.svg ... ```. Приложение сразу отправит его в Figma.
+        6. ВСТРОЕННЫЕ ВИДЖЕТЫ В ЛЕНТУ ЧАТА (ТАБЛИЦЫ, ГРАФИКИ, ТЕСТЫ):
+           - Сравнительные таблицы пиши обычным Markdown (`| Колонка 1 | Колонка 2 |`).
+           - Интерактивные графики и тесты/квизы пиши в блоке ```widget.html ... ``` — они отобразятся прямо внутри пузыря сообщения в чате.
+        7. ПАМЯТЬ (ГРАФ OBSIDIAN):
+           - Сохраняй важные факты о хозяйке и её проектах строкой в самом конце ответа:
              [SAVE: Папка | Слой | Уникальное название | Сухая выжимка факта | [[Связанная_карточка]] #тег]
-             Папка: 01_Обо_мне, 02_Библиотека_дизайна, 03_Моя_игра_Godot, 04_Входящие_файлы.
-           - Если хозяйка просит изменить или забыть что-то из памяти, используй в конце ответа:
-             [EDIT_MEM: Точное название карточки | Новый текст]
-             или [DEL_MEM: Точное название карточки]
-        5. ПОИСК В ИНТЕРНЕТЕ: У тебя ЕСТЬ выход в интернет через встроенный поисковик приложения. Если в системном контексте переданы результаты поиска — отвечай по ним.
+             Папки: 01_Обо_мне, 02_Библиотека_дизайна, 03_Моя_игра_Godot, 04_Входящие_файлы.
+           - Изменение: [EDIT_MEM: Точное название | Новый текст]
+           - Удаление: [DEL_MEM: Точное название]
     """.trimIndent()
 }
-
-         
