@@ -9,147 +9,118 @@ import java.util.concurrent.TimeUnit
 object WebSearch {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     fun needsSearch(query: String): Boolean {
-        val q = query.lowercase()
+        val low = query.lowercase()
         val triggers = listOf(
-            "погод", "курс", "доллар", "евро", "новост", "погугли", "гугл",
-            "загугли", "найди", "поищи", "интернет", "в сети", "что такое",
-            "кто такой", "кто такая", "когда вышел", "сколько стоит", "цена",
-            "википед", "сегодня", "сейчас", "актуальн", "2025", "2026", "2027",
-            "сайт", "ссылк", "вышел ли", "релиз", "версия"
+            "погода", "курс", "доллар", "евро", "биткоин", "новост", "сегодня",
+            "сейчас", "2025", "2026", "2027", "цена", "сколько стоит", "найди в интернете",
+            "поищи", "загугли", "актуальн", "свежи", "расписание", "счет матча", "результат"
         )
-        return triggers.any { q.contains(it) }
+        return triggers.any { low.contains(it) }
     }
 
     fun needsVisualAssets(query: String): Boolean {
-        val q = query.lowercase()
+        val low = query.lowercase()
         val triggers = listOf(
-            "сайт", "лендинг", "веб", "страниц", "презентац", "слайд",
-            "тест", "квиз", "каталог", "портфолио", "карточк", "магазин", "блог"
+            "сайт", "лендинг", "презентац", "слайд", "пинтерест", "pinterest",
+            "веб-страниц", "интернет-магазин", "каталог", "портфолио", "блог",
+            "карточк", "стать", "витрин", "галере"
         )
-        return triggers.any { q.contains(it) }
+        return triggers.any { low.contains(it) }
     }
 
-    fun search(query: String): String {
-        val cleanQuery = query
-            .replace(Regex("(?i)(погугли|загугли|найди в интернете|поищи в интернете|найди|поищи)"), "")
-            .trim()
-            .ifEmpty { query }
+    fun fetchRealImageUrls(topic: String, count: Int = 6): List<String> {
+        val urls = mutableListOf<String>()
+        try {
+            val cleanTopic = topic
+                .replace(Regex("(?i)(сделай|создай|сверстай|напиши|сайт|лендинг|презентацию|слайды|в стиле пинтерест|про|о|для|с картинками|с фото)"), " ")
+                .trim()
+                .ifEmpty { "architecture art" }
+            val enc = URLEncoder.encode("filetype:bitmap " + cleanTopic, "UTF-8")
+            val apiUrl = "https://commons.wikimedia" + ".org/w/api.php?action=query&generator=search&gsrsearch=" + enc +
+                "&gsrnamespace=6&gsrlimit=" + (count * 2) + "&prop=imageinfo&iiprop=url&iiurlwidth=1024&format=json"
 
+            val req = Request.Builder().url(apiUrl).header("User-Agent", "TwixAssistant/1.0").build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string() ?: return@use
+                val pages = JSONObject(raw).optJSONObject("query")?.optJSONObject("pages") ?: return@use
+                val keys = pages.keys()
+                while (keys.hasNext() && urls.size < count) {
+                    val page = pages.optJSONObject(keys.next()) ?: continue
+                    val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+                    val thumb = info.optString("thumburl").ifEmpty { info.optString("url") }
+                    if (thumb.startsWith("https://") && !thumb.endsWith(".svg", true)) {
+                        urls.add(thumb)
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return urls
+    }
+    fun search(query: String): String {
         val sb = StringBuilder()
 
-        // 1. Быстрый веб-поиск через DuckDuckGo HTML Lite
+        if (needsVisualAssets(query)) {
+            val photos = fetchRealImageUrls(query, 6)
+            if (photos.isNotEmpty()) {
+                sb.append("ПРОВЕРЕННЫЕ РЕАЛЬНЫЕ HTTPS-ФОТОГРАФИИ (используй ТОЛЬКО эти URL в тегах <img src=\"...\"> и добавляй onerror=\"this.style.display='none'\", НЕ выдумывай ссылки):\n")
+                photos.forEachIndexed { idx, u -> sb.append((idx + 1).toString() + ". " + u + "\n") }
+                sb.append("\n")
+            }
+        }
+
+        if (!needsSearch(query)) return sb.toString().trim()
+
         try {
-            val ddgHost = "html.duckduckgo" + ".com"
-            val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
-            val ddgReq = Request.Builder()
-                .url("https://$ddgHost/html/?q=$encoded")
+            val enc = URLEncoder.encode(query, "UTF-8")
+            val req = Request.Builder()
+                .url("https://html.duckduckgo" + ".com/html/?q=" + enc)
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36")
                 .build()
 
-            client.newCall(ddgReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val html = resp.body?.string() ?: ""
-                    val snippets = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL)
-                        .findAll(html)
-                        .map {
-                            it.groupValues[1]
-                                .replace(Regex("<[^>]+>"), "")
-                                .replace("&quot;", "\"")
-                                .replace("&amp;", "&")
-                                .replace("&#x27;", "'")
-                                .trim()
-                        }
-                        .filter { it.length > 15 }
-                        .take(4)
-                        .toList()
-
-                    if (snippets.isNotEmpty()) {
-                        sb.append("РЕЗУЛЬТАТЫ ПОИСКА В ИНТЕРНЕТЕ ПО ЗАПРОСУ «$cleanQuery»:\n")
-                        snippets.forEach { sb.append("• $it\n") }
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-
-        // 2. Резервный поиск по Википедии
-        if (sb.isEmpty()) {
-            try {
-                val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
-                val wikiHost = "ru.wikipedia" + ".org"
-                val apiUrl = "https://$wikiHost/w/api.php?action=query&list=search&srsearch=$encoded&utf8=&format=json&srlimit=3"
-                val req = Request.Builder().url(apiUrl).header("User-Agent", "TwixAssistant/1.0 (Android)").build()
-
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string() ?: ""
-                        val arr = JSONObject(body).optJSONObject("query")?.optJSONArray("search")
-                        if (arr != null && arr.length() > 0) {
-                            sb.append("СВЕДЕНИЯ ИЗ ВИКИПЕДИИ ПО ЗАПРОСУ «$cleanQuery»:\n")
-                            for (i in 0 until arr.length()) {
-                                val item = arr.getJSONObject(i)
-                                val title = item.optString("title", "")
-                                val snippet = item.optString("snippet", "")
-                                    .replace(Regex("<[^>]+>"), "")
-                                    .replace("&quot;", "\"")
-                                    .replace("&amp;", "&")
-                                    .trim()
-                                if (snippet.isNotEmpty()) sb.append("• $title: $snippet\n")
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-
-        // 3. Подбор реальных тематических фотографий для сайтов/презентаций/тестов (Задача №15)
-        if (needsVisualAssets(query)) {
-            val urls = fetchRealImageUrls(cleanQuery, 5)
-            if (urls.isNotEmpty()) {
-                if (sb.isNotEmpty()) sb.append("\n")
-                sb.append("РЕАЛЬНЫЕ ПРОВЕРЕННЫЕ HTTPS-ССЫЛКИ НА ТЕМАТИЧЕСКИЕ КАРТИНКИ (используй ИХ в <img src=\"...\"> вместо выдуманных ссылок):\n")
-                urls.forEachIndexed { idx, u -> sb.append("${idx + 1}. $u\n") }
-            }
-        }
-
-        return sb.toString().trim()
-    }
-
-    fun fetchRealImageUrls(topic: String, limit: Int = 5): List<String> {
-        val cleanTopic = topic
-            .replace(Regex("(?i)(сделай|создай|сверстай|напиши|сайт|лендинг|презентацию|тест|квиз|про|на тему|для)"), "")
-            .trim()
-            .ifEmpty { topic }
-        val result = mutableListOf<String>()
-        try {
-            val encoded = URLEncoder.encode(cleanTopic, "UTF-8")
-            val commonsHost = "commons.wikimedia" + ".org"
-            val apiUrl = "https://$commonsHost/w/api.php?action=query&generator=search&gsrsearch=filetype:bitmap+$encoded&gsrnamespace=6&gsrlimit=$limit&prop=imageinfo&iiprop=url&iiurlwidth=1024&format=json"
-            val req = Request.Builder()
-                .url(apiUrl)
-                .header("User-Agent", "TwixAssistant/1.0 (Android)")
-                .build()
-
             client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val pages = JSONObject(resp.body?.string() ?: "").optJSONObject("query")?.optJSONObject("pages")
-                    val keys = pages?.keys()
-                    while (keys != null && keys.hasNext()) {
-                        val pageObj = pages.optJSONObject(keys.next())
-                        val iiArr = pageObj?.optJSONArray("imageinfo")
-                        val info = iiArr?.optJSONObject(0)
-                        val thumb = info?.optString("thumburl")?.ifEmpty { info.optString("url") } ?: ""
-                        if (thumb.startsWith("https://") && !thumb.endsWith(".svg", true)) {
-                            result.add(thumb)
-                        }
-                    }
+                val html = resp.body?.string() ?: ""
+                val snippets = Regex("class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL)
+                    .findAll(html)
+                    .map { it.groupValues[1].replace(Regex("<[^>]+>"), "").trim() }
+                    .filter { it.length > 20 }
+                    .take(5)
+                    .toList()
+
+                if (snippets.isNotEmpty()) {
+                    sb.append("СВЕЖИЕ ДАННЫЕ ИЗ ИНТЕРНЕТА ПО ЗАПРОСУ «" + query + "»:\n")
+                    snippets.forEachIndexed { idx, s -> sb.append((idx + 1).toString() + ". " + s + "\n") }
+                    return sb.toString().trim()
                 }
             }
         } catch (_: Exception) {}
-        return result.distinct().take(limit)
+
+        return try {
+            val enc = URLEncoder.encode(query, "UTF-8")
+            val req = Request.Builder()
+                .url("https://ru.wikipedia" + ".org/w/api.php?action=query&list=search&srsearch=" + enc + "&format=json&utf8=1")
+                .header("User-Agent", "TwixAssistant/1.0")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val json = JSONObject(resp.body?.string() ?: "")
+                val arr = json.optJSONObject("query")?.optJSONArray("search")
+                if (arr != null && arr.length() > 0) {
+                    sb.append("СПРАВКА ИЗ WIKIPEDIA ПО ЗАПРОСУ «" + query + "»:\n")
+                    for (i in 0 until minOf(3, arr.length())) {
+                        val item = arr.getJSONObject(i)
+                        val title = item.optString("title")
+                        val snip = item.optString("snippet").replace(Regex("<[^>]+>"), "")
+                        sb.append("- " + title + ": " + snip + "\n")
+                    }
+                }
+                sb.toString().trim()
+            }
+        } catch (_: Exception) {
+            sb.toString().trim()
+        }
     }
 }
