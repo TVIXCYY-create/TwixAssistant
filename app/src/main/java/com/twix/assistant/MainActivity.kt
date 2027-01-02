@@ -628,7 +628,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", finalSys))
                 val hist = session?.messages ?: JSONArray()
-                for (h in (hist.length() - 16).coerceAtLeast(0) until hist.length() - 1) {
+                for (h in (hist.length() - 600).coerceAtLeast(0) until hist.length() - 1) {
                     val item = hist.getJSONObject(h)
                     val cleanH = item.getString("text").replace("\u0000", "")
                     if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
