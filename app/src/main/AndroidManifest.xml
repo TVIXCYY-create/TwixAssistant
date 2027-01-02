@@ -7,6 +7,22 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <queries>
+        <package android:name="cn.wps.moffice_eng" />
+        <package android:name="cn.wps.moffice" />
+        <package android:name="cn.wps.moffice_i18n" />
+        <package android:name="com.stephaneginier.nomad" />
+        <package android:name="com.figma.mirror" />
+        <package android:name="com.figma.android" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="true"
