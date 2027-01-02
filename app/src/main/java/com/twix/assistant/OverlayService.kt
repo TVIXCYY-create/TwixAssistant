@@ -1,4 +1,4 @@
-package com.twix.assistant
+    package com.twix.assistant
 
 import android.animation.ValueAnimator
 import android.app.*
@@ -11,7 +11,6 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
-import android.util.Base64
 import android.view.*
 import android.view.animation.LinearInterpolator
 import android.widget.Toast
@@ -35,9 +34,11 @@ class OverlayService : Service() {
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
     private var isSpeaking = false
-    private var directCommandMode = false
+    private var isServiceAlive = true
+    private var activeQueryMode = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val wakeAliases = listOf("твикс", "twix", "твик", "твикса", "твиксу", "фикс", "микс", "двикс")
     private val models = listOf(
         "rg-nvidia-nemotron-3.5-super-vl-free",
         "rg-nvidia-nemotron-3-ultra-550b-a55b-free",
@@ -50,6 +51,7 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceAlive = true
         startForegroundNotification()
         createFloatingPortal()
         initVoiceAndTts()
@@ -70,6 +72,7 @@ class OverlayService : Service() {
             startForeground(1, notification)
         }
     }
+
     private fun initVoiceAndTts() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -85,26 +88,71 @@ class OverlayService : Service() {
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
-                override fun onPartialResults(partialResults: Bundle?) {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (!activeQueryMode) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.joinToString(" ")?.lowercase() ?: ""
+                        if (wakeAliases.any { partial.contains(it) }) {
+                            activeQueryMode = true
+                            portalView.isListening = true
+                            portalView.invalidate()
+                        }
+                    }
+                }
+
                 override fun onError(error: Int) {
-                    directCommandMode = false
+                    activeQueryMode = false
                     portalView.isListening = false
                     portalView.invalidate()
+                    scheduleBackgroundListen(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 450L)
                 }
 
                 override fun onResults(results: Bundle?) {
-                    directCommandMode = false
+                    val variants = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
+                    val wasActive = activeQueryMode
+                    activeQueryMode = false
                     portalView.isListening = false
                     portalView.invalidate()
-                    val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim() ?: ""
-                    if (heard.isNotEmpty()) {
-                        sendVoiceQuery(heard)
+
+                    val bestMatch = variants.firstOrNull { v -> wakeAliases.any { v.lowercase().contains(it) } }
+                        ?: variants.firstOrNull()?.trim() ?: ""
+
+                    if (bestMatch.isNotEmpty()) {
+                        val lower = bestMatch.lowercase()
+                        val hasWake = wakeAliases.any { lower.contains(it) }
+                        if (wasActive || hasWake) {
+                            var cleanCmd = bestMatch
+                            for (w in wakeAliases) {
+                                cleanCmd = cleanCmd.replace(Regex("(?i)\\b$w\\b[,:\\s-]*"), "").trim()
+                            }
+                            if (cleanCmd.isEmpty()) {
+                                speakText("Да, слушаю?")
+                                mainHandler.postDelayed({ startSingleListening() }, 1200L)
+                                return
+                            } else {
+                                sendVoiceQuery(cleanCmd)
+                                return
+                            }
+                        }
                     }
+                    scheduleBackgroundListen(350L)
                 }
             })
+            scheduleBackgroundListen(600L)
         }
+    }
+
+    private fun scheduleBackgroundListen(delayMs: Long) {
+        if (!isServiceAlive) return
+        mainHandler.removeCallbacksAndMessages("bg_listen")
+        mainHandler.postDelayed({
+            if (!isServiceAlive || isSpeaking || activeQueryMode) {
+                if (isServiceAlive && !activeQueryMode) scheduleBackgroundListen(800L)
+                return@postDelayed
+            }
+            startRecognizer(isManualTap = false)
+        }, delayMs)
     }
 
     private fun startSingleListening() {
@@ -112,50 +160,64 @@ class OverlayService : Service() {
             tts?.stop()
             isSpeaking = false
         }
+        startRecognizer(isManualTap = true)
+    }
+
+    private fun startRecognizer(isManualTap: Boolean) {
         try {
-            directCommandMode = true
-            portalView.isListening = true
+            activeQueryMode = isManualTap
+            portalView.isListening = isManualTap
             portalView.invalidate()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru-RU")
+                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
             }
             speechRecognizer?.cancel()
             speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
-            directCommandMode = false
+            activeQueryMode = false
             portalView.isListening = false
             portalView.invalidate()
+            scheduleBackgroundListen(1000L)
         }
     }
 
     private fun stopListening() {
-        directCommandMode = false
+        activeQueryMode = false
         portalView.isListening = false
         portalView.invalidate()
-        try {
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {}
+        try { speechRecognizer?.cancel() } catch (_: Exception) {}
+        scheduleBackgroundListen(1500L)
     }
 
     private fun speakText(text: String) {
-        if (!isTtsReady) return
+        if (!isTtsReady) {
+            scheduleBackgroundListen(500L)
+            return
+        }
         isSpeaking = true
+        try { speechRecognizer?.cancel() } catch (_: Exception) {}
         val clean = text.replace(Regex("[*#\\[\\]]"), "")
         tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "twix_utt")
         val waitMs = (clean.length * 65L).coerceIn(1500L, 15000L)
         mainHandler.postDelayed({
             isSpeaking = false
+            scheduleBackgroundListen(400L)
         }, waitMs)
     }
-
     private fun sendVoiceQuery(prompt: String) {
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
+        val gKey = (prefs.getString("key_prov_0", "") ?: "").trim()
         val rgKey = (prefs.getString("key_prov_1", "") ?: "").trim()
-        val aqKey = (prefs.getString("key_prov_0", "") ?: "").trim()
 
-        if (rgKey.isBlank() && aqKey.isBlank()) {
+        if (gKey.isBlank() && rgKey.isBlank()) {
             speakText("Сначала впиши ключ API в настройках.")
             return
         }
@@ -168,8 +230,28 @@ class OverlayService : Service() {
             val finalSys = if (webContext.isNotEmpty()) "$sys\n\n$webContext" else sys
             var ans: String? = null
 
-            if (rgKey.isNotEmpty()) {
-                val url = "https://rgrouter.ru" + "/v1/chat/completions"
+            if (gKey.isNotEmpty()) {
+                try {
+                    val gHost = "generativelanguage." + "googleapis.com"
+                    val chatUrl = if (gKey.startsWith("AIza")) "https://$gHost/v1beta/openai/chat/completions?key=$gKey" else "https://$gHost/v1beta/openai/chat/completions"
+                    val msgs = JSONArray()
+                        .put(JSONObject().put("role", "system").put("content", finalSys))
+                        .put(JSONObject().put("role", "user").put("content", prompt))
+                    val reqB = Request.Builder()
+                        .url(chatUrl)
+                        .post(JSONObject().put("model", "gemini-2.5-flash").put("messages", msgs).toString().toRequestBody("application/json".toMediaType()))
+                    if (!gKey.startsWith("AIza")) reqB.addHeader("Authorization", "Bearer $gKey")
+                    client.newCall(reqB.build()).execute().use { r ->
+                        if (r.isSuccessful) {
+                            ans = JSONObject(r.body?.string() ?: "").getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            if (ans == null && rgKey.isNotEmpty()) {
+                val rgHost = "rgrouter" + ".ru"
+                val url = "https://$rgHost/v1/chat/completions"
                 for (i in models.indices) {
                     val m = models[(start + i) % models.size]
                     try {
@@ -189,31 +271,6 @@ class OverlayService : Service() {
                         if (ans != null) break
                     } catch (_: Exception) {}
                 }
-            }
-
-            if (ans == null && aqKey.startsWith("AQ.")) {
-                try {
-                    val vertexUrl = "https://aiplatform.googleapis.com" + "/v1beta1/publishers/google/models/gemini-2.5-flash:generateContent?key=$aqKey"
-                    val contents = JSONArray().put(
-                        JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))
-                    )
-                    val payload = JSONObject()
-                        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", finalSys))))
-                        .put("contents", contents)
-                    val req = Request.Builder()
-                        .url(vertexUrl)
-                        .addHeader("x-goog-api-key", aqKey)
-                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                        .build()
-                    client.newCall(req).execute().use { r ->
-                        if (r.isSuccessful) {
-                            ans = JSONObject(r.body?.string() ?: "")
-                                .optJSONArray("candidates")?.optJSONObject(0)
-                                ?.optJSONObject("content")?.optJSONArray("parts")
-                                ?.optJSONObject(0)?.optString("text", null)
-                        }
-                    }
-                } catch (_: Exception) {}
             }
 
             withContext(Dispatchers.Main) {
@@ -247,7 +304,7 @@ class OverlayService : Service() {
 
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                if (!directCommandMode) {
+                if (!activeQueryMode) {
                     Toast.makeText(this@OverlayService, "● ЗАПИСЬ...", Toast.LENGTH_SHORT).show()
                     startSingleListening()
                 } else {
@@ -275,6 +332,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceAlive = false
         super.onDestroy()
         pulseAnimator?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
@@ -282,6 +340,7 @@ class OverlayService : Service() {
         tts?.shutdown()
         if (::portalView.isInitialized) windowManager.removeView(portalView)
     }
+
     class PixelPortalView(context: Context) : View(context) {
         var phase = 0f
         var isListening = false
@@ -348,8 +407,3 @@ class OverlayService : Service() {
     }
 }
 
-
-
-            
-                    
-        
