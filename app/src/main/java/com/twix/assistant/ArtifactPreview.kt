@@ -85,17 +85,17 @@ object ArtifactPreview {
         if (css.isNotEmpty()) {
             merged = merged.replace(Regex("<link[^>]*href=[\"']style\\.css[\"'][^>]*>", RegexOption.IGNORE_CASE), "")
             merged = if (merged.contains("</head>", true)) {
-                merged.replace("</head>", "<style>\n$css\n</style>\n</head>", true)
+                merged.replace("</head>", "<style>\n" + css + "\n</style>\n</head>", true)
             } else {
-                "<style>\n$css\n</style>\n$merged"
+                "<style>\n" + css + "\n</style>\n" + merged
             }
         }
         if (js.isNotEmpty()) {
             merged = merged.replace(Regex("<script[^>]*src=[\"']script\\.js[\"'][^>]*>\\s*</script>", RegexOption.IGNORE_CASE), "")
             merged = if (merged.contains("</body>", true)) {
-                merged.replace("</body>", "<script>\n$js\n</script>\n</body>", true)
+                merged.replace("</body>", "<script>\n" + js + "\n</script>\n</body>", true)
             } else {
-                "$merged\n<script>\n$js\n</script>"
+                merged + "\n<script>\n" + js + "\n</script>"
             }
         }
         return BundledWebProject(rawHtml, css, js, wrapHtmlForPreview(merged))
@@ -108,10 +108,11 @@ object ArtifactPreview {
             .toList()
     }
 
-    fun buildGenImageUrl(prompt: String, seed: Int): String {
+    fun buildGenImageUrl(prompt: String, seed: Int, engine: String = "flux"): String {
         val enc = URLEncoder.encode(prompt, "UTF-8")
         val uniqueSeed = (System.currentTimeMillis() % 100000).toInt() + seed * 997
-        return "https://image.pollinations" + ".ai/prompt/" + enc + "?width=1024&height=1024&model=flux&nologo=true&enhance=true&seed=" + uniqueSeed
+        val modelTag = if (engine == "imagen") "imagen" else "flux"
+        return "https://image.pollinations" + ".ai/prompt/" + enc + "?width=1024&height=1024&model=" + modelTag + "&nologo=true&enhance=true&seed=" + uniqueSeed
     }
 
     private fun buildBlock(rawTag: String, code: String, idx: Int): CodeBlock {
@@ -149,7 +150,7 @@ object ArtifactPreview {
             TargetApp.WPS_OFFICE -> "✦ DOC // WPS OFFICE"
             TargetApp.FIGMA -> "✦ UI // FIGMA VECTOR"
             TargetApp.SPLIT_WEB -> "✦ WEB // SPLIT-SCREEN"
-            TargetApp.INLINE_ONLY -> if (isInlineWidget) "✦ WIDGET // В ЧАТЕ" else "✦ CODE // \${lang.uppercase()}"
+            TargetApp.INLINE_ONLY -> if (isInlineWidget) "✦ WIDGET // В ЧАТЕ" else "✦ CODE // " + lang.uppercase()
         }
 
         val ext = when {
@@ -168,7 +169,7 @@ object ArtifactPreview {
             TargetApp.INLINE_ONLY -> "twix_widget"
         }
 
-        val fileName = if (hasDot) rawTag else "\${prefix}_idx + 1.ext"
+        val fileName = if (hasDot) rawTag else prefix + "_" + (idx + 1) + "." + ext
         val isInteractive = is3D || isSvg || isDeck || isFullWeb || isInlineWidget
         return CodeBlock(ext, fileName, code, isInteractive, is3D, isMesh, kind, target)
     }
@@ -212,7 +213,7 @@ object ArtifactPreview {
             val file = File(exportDir, outName)
             file.writeText(block.code)
 
-            val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/octet-stream")
                 setPackage("com.stephaneginier.nomad")
@@ -230,10 +231,10 @@ object ArtifactPreview {
             val exportDir = File(ctx.cacheDir, "twix_exports").apply { if (!exists()) mkdirs() }
             val baseName = block.fileName.substringBeforeLast(".")
             val wpsHtml = buildWpsCompatibleDocument(block.code, baseName)
-            val file = File(exportDir, "$baseName.html")
+            val file = File(exportDir, baseName + ".html")
             file.writeText(wpsHtml, Charsets.UTF_8)
 
-            val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
             val wpsPackages = listOf("cn.wps.moffice_eng", "cn.wps.moffice", "cn.wps.moffice_i18n")
             var launched = false
 
@@ -266,15 +267,9 @@ object ArtifactPreview {
 
     private fun buildWpsCompatibleDocument(rawCode: String, title: String): String {
         if (rawCode.contains("<html", ignoreCase = true)) return rawCode
-        return """
-            <!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><title>$title</title>
-            <style>
-              @page { size: landscape; margin: 16mm; }
-              body { font-family: 'Segoe UI', Roboto, Arial, sans-serif; background: #07240F; color: #D9FCED; margin: 0; padding: 24px; }
-              .slide, section { page-break-after: always; background: #0D192B; border: 1px solid #3B3664; border-radius: 20px; padding: 36px; margin-bottom: 24px; }
-              h1, h2 { color: #09BBC8; }
-            </style></head><body>$rawCode</body></html>
-        """.trimIndent()
+        return "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"UTF-8\"><title>" + title + "</title>" +
+            "<style>@page{size:landscape;margin:16mm;}body{font-family:'Segoe UI',Roboto,Arial,sans-serif;background:#07240F;color:#D9FCED;margin:0;padding:24px;}.slide,section{page-break-after:always;background:#0D192B;border:1px solid #3B3664;border-radius:20px;padding:36px;margin-bottom:24px;}h1,h2{color:#09BBC8;}</style>" +
+            "</head><body>" + rawCode + "</body></html>"
     }
 
     fun openInFigma(ctx: Context, block: CodeBlock) {
@@ -287,7 +282,7 @@ object ArtifactPreview {
             val file = File(exportDir, outName)
             file.writeText(block.code, Charsets.UTF_8)
 
-            val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
             val figmaPackages = listOf("com.figma.mirror", "com.figma.android")
             var launched = false
 
@@ -325,7 +320,7 @@ object ArtifactPreview {
     fun exportProjectAsZip(ctx: Context, blocks: List<CodeBlock>) {
         try {
             val exportDir = File(ctx.cacheDir, "twix_exports").apply { if (!exists()) mkdirs() }
-            val zipFile = File(exportDir, "twix_project_${System.currentTimeMillis() % 10000}.zip")
+            val zipFile = File(exportDir, "twix_project_" + (System.currentTimeMillis() % 10000) + ".zip")
             ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
                 blocks.forEach { b ->
                     zos.putNextEntry(ZipEntry(b.fileName))
@@ -333,7 +328,7 @@ object ArtifactPreview {
                     zos.closeEntry()
                 }
             }
-            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", zipFile)
+            val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", zipFile)
             val share = Intent(Intent.ACTION_SEND).apply {
                 type = "application/zip"
                 putExtra(Intent.EXTRA_STREAM, uri)
@@ -343,9 +338,10 @@ object ArtifactPreview {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             })
         } catch (e: Exception) {
-            Toast.makeText(ctx, "Ошибка ZIP: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "Ошибка ZIP: " + e.message, Toast.LENGTH_SHORT).show()
         }
     }
+
     fun openImageFullscreen(ctx: Context, imageUrl: String, promptTitle: String) {
         val dialog = Dialog(ctx, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = LinearLayout(ctx).apply {
@@ -360,7 +356,7 @@ object ArtifactPreview {
             setPadding(0, 0, 0, 16)
         }
         topRow.addView(TextView(ctx).apply {
-            text = "✦ ART // $promptTitle"
+            text = "✦ ART // " + promptTitle
             setTextColor(Color.parseColor("#D9FCED"))
             textSize = 13f
             maxLines = 1
@@ -383,7 +379,7 @@ object ArtifactPreview {
                 loadWithOverviewMode = true
             }
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
-            val html = "<html><body style=\"margin:0;background:#07240F;display:flex;align-items:center;justify-content:center;height:100vh;\"><img src=\"$imageUrl\" style=\"max-width:100%;max-height:100%;border-radius:24px;object-fit:contain;\"/></body></html>"
+            val html = "<html><body style=\"margin:0;background:#07240F;display:flex;align-items:center;justify-content:center;height:100vh;\"><img src=\"" + imageUrl + "\" style=\"max-width:100%;max-height:100%;border-radius:24px;object-fit:contain;\"/></body></html>"
             loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
         }
 
@@ -414,7 +410,7 @@ object ArtifactPreview {
         return try {
             val bytes = URL(imageUrl).openConnection().apply { connectTimeout = 15000; readTimeout = 20000 }.getInputStream().use { it.readBytes() }
             val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "Twix_Art_${System.currentTimeMillis()}.png")
+                put(MediaStore.Images.Media.DISPLAY_NAME, "Twix_Art_" + System.currentTimeMillis() + ".png")
                 put(MediaStore.Images.Media.MIME_TYPE, "image/png")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Twix")
@@ -433,7 +429,7 @@ object ArtifactPreview {
 
     fun wrapHtmlForPreview(code: String): String {
         if (code.contains("<html", ignoreCase = true)) return code
-        return "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=5'><style>html,body{margin:0;padding:0;min-height:100%;background:#07240F;color:#D9FCED;display:flex;align-items:center;justify-content:center;font-family:sans-serif;}svg{max-width:100%;max-height:92vh;width:auto;height:auto;display:block;}</style></head><body>$code</body></html>"
+        return "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=5'><style>html,body{margin:0;padding:0;min-height:100%;background:#07240F;color:#D9FCED;display:flex;align-items:center;justify-content:center;font-family:sans-serif;}svg{max-width:100%;max-height:92vh;width:auto;height:auto;display:block;}</style></head><body>" + code + "</body></html>"
     }
 
     fun openWindow(ctx: Context, block: CodeBlock, allBlocks: List<CodeBlock> = listOf(block), onSaveToDevice: ((CodeBlock) -> Unit)? = null) {
@@ -446,7 +442,7 @@ object ArtifactPreview {
             setPadding(24, 18, 24, 18)
         }
         val header = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(4, 0, 4, 10) }
-        header.addView(TextView(ctx).apply { text = "${block.kindBadge}  •  ${block.fileName}"; setTextColor(Color.parseColor("#D9FCED")); textSize = 12f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
+        header.addView(TextView(ctx).apply { text = block.kindBadge + "  •  " + block.fileName; setTextColor(Color.parseColor("#D9FCED")); textSize = 12f; layoutParams = LinearLayout.LayoutParams(0, -2, 1f) })
         header.addView(TextView(ctx).apply { text = "✕"; setTextColor(Color.parseColor("#D9FCED")); textSize = 18f; setPadding(14, 4, 6, 4); setOnClickListener { dialog.dismiss() } })
         root.addView(header)
 
@@ -475,4 +471,6 @@ object ArtifactPreview {
         dialog.show()
     }
 }
+
+
 
