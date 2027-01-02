@@ -37,7 +37,7 @@ object TwixApiClient {
         .build()
 
     fun getKeyForProvider(prefs: SharedPreferences, provIdx: Int): String {
-        val specific = prefs.getString("key_prov_$provIdx", "") ?: ""
+        val specific = prefs.getString("key_prov_" + provIdx, "") ?: ""
         if (specific.isNotEmpty()) return specific.trim()
         val legacy = prefs.getString("api_key", "") ?: ""
         return when {
@@ -53,15 +53,14 @@ object TwixApiClient {
         val orHost = "openrouter" + ".ai"
         val grHost = "api.groq" + ".com"
         return when (provIdx) {
-            0 -> "https://$gHost/v1beta/openai"
-            1 -> "https://$rgHost/v1"
-            2 -> "https://$orHost/api/v1"
-            3 -> "https://$grHost/openai/v1"
+            0 -> "https://" + gHost + "/v1beta/openai"
+            1 -> "https://" + rgHost + "/v1"
+            2 -> "https://" + orHost + "/api/v1"
+            3 -> "https://" + grHost + "/openai/v1"
             4 -> (prefs.getString("custom_url_1", "") ?: "").trim().removeSuffix("/")
             else -> (prefs.getString("custom_url_2", "") ?: "").trim().removeSuffix("/")
         }
     }
-
     fun resolveVisionModel(currentModel: String, loadedModels: List<String>, provIdx: Int): String {
         val low = currentModel.lowercase()
         val ok = low.contains("gemini") || low.contains("vl") || low.contains("vision") ||
@@ -85,7 +84,7 @@ object TwixApiClient {
         if (!autoRouteEnabled) return selectedModel to ""
         if (hasImages) {
             val vModel = resolveVisionModel(selectedModel, loadedModels, provIdx)
-            return vModel to if (vModel != selectedModel) "👁 Vision → $vModel" else ""
+            return vModel to if (vModel != selectedModel) "👁 Vision → " + vModel else ""
         }
         val low = prompt.lowercase()
         val isHeavy = listOf("3d", "obj", "nomad", "сайт", "лендинг", "игру", "игра", "figma", "макет", "презентац", "код").any { low.contains(it) }
@@ -93,14 +92,15 @@ object TwixApiClient {
 
         if (isArt && provIdx == 0) {
             val coord = "gemini-3.5-flash"
-            return coord to if (coord != selectedModel) "🎨 Координатор → $coord" else ""
+            return coord to if (coord != selectedModel) "🎨 Координатор → " + coord else ""
         }
         if (isHeavy && provIdx == 0 && selectedModel.contains("lite", ignoreCase = true)) {
             val pro = if (loadedModels.contains("gemini-3.5-pro")) "gemini-3.5-pro" else "gemini-3.5-flash"
-            return pro to "⚡ Сложная задача → $pro"
+            return pro to "⚡ Сложная задача → " + pro
         }
         return selectedModel to ""
     }
+
     suspend fun fetchModels(prefs: SharedPreferences): List<String> = withContext(Dispatchers.IO) {
         val provIdx = prefs.getInt("provider_idx", 0)
         val key = getKeyForProvider(prefs, provIdx)
@@ -113,9 +113,9 @@ object TwixApiClient {
             val fetched = mutableListOf<String>()
             try {
                 val gHost = "generativelanguage." + "googleapis.com"
-                val url = if (key.startsWith("AIza")) "https://\$gHost/v1beta/models?key=key" else "https://gHost/v1beta/models"
+                val url = if (key.startsWith("AIza")) "https://" + gHost + "/v1beta/models?key=" + key else "https://" + gHost + "/v1beta/models"
                 val reqB = Request.Builder().url(url)
-                if (!key.startsWith("AIza")) reqB.addHeader("Authorization", "Bearer \$key")
+                if (!key.startsWith("AIza")) reqB.addHeader("Authorization", "Bearer " + key)
                 client.newCall(reqB.build()).execute().use { r ->
                     if (r.isSuccessful) {
                         val arr = JSONObject(r.body?.string() ?: "").optJSONArray("models") ?: JSONArray()
@@ -128,10 +128,9 @@ object TwixApiClient {
             } catch (_: Exception) {}
             return@withContext (geminiDefaultModels + fetched).distinct()
         }
-
         try {
-            val reqB = Request.Builder().url("\$baseUrl/models")
-            if (key.isNotEmpty()) reqB.addHeader("Authorization", "Bearer \$key")
+            val reqB = Request.Builder().url(baseUrl + "/models")
+            if (key.isNotEmpty()) reqB.addHeader("Authorization", "Bearer " + key)
             client.newCall(reqB.build()).execute().use { r ->
                 val bodyStr = r.body?.string()?.trim() ?: ""
                 if (r.isSuccessful) {
@@ -164,19 +163,22 @@ object TwixApiClient {
     ): String = withContext(Dispatchers.IO) {
         val key = getKeyForProvider(prefs, provIdx)
         val baseUrl = getBaseUrl(prefs, provIdx)
-        val chatUrl = if (provIdx == 0 && key.startsWith("AIza")) "\$baseUrl/chat/completions?key=key" else "baseUrl/chat/completions"
+        val chatUrl = if (provIdx == 0 && key.startsWith("AIza")) baseUrl + "/chat/completions?key=" + key else baseUrl + "/chat/completions"
 
         val proj = if (session?.projectId != null) ChatStore.getProjects(ctx).find { it.id == session.projectId } else null
-        val pBlock = if (proj != null) "\nПРОЕКТ (\({proj.name}):\n\){proj.rules}\n" + proj.files.joinToString("\n") { "=== \({it.name} ===\n\){it.content}" } + ChatStore.getProjectSharedHistory(ctx, proj.id, session.id) else ""
+        val pBlock = if (proj != null) {
+            "\nПРОЕКТ (" + proj.name + "):\n" + proj.rules + "\n" +
+                proj.files.joinToString("\n") { "=== " + it.name + " ===\n" + it.content } +
+                ChatStore.getProjectSharedHistory(ctx, proj.id, session.id)
+        } else ""
         val sys = VaultManager.systemPrompt + "\nВАЖНО: Никогда не обрывай код на середине — пиши полный, завершённый код.\n" + VaultManager.readMemoryCompact(ctx) + pBlock
 
         val webCtx = if (WebSearch.needsSearch(prompt) || WebSearch.needsVisualAssets(prompt)) WebSearch.search(prompt) else ""
-        val finalSys = if (webCtx.isNotEmpty()) "\(sys\n\n\)webCtx" else sys
+        val finalSys = if (webCtx.isNotEmpty()) sys + "\n\n" + webCtx else sys
 
         val fullAcc = StringBuilder()
         var errText = ""
         val fallbackModels = if (provIdx == 0) (listOf(model) + geminiDefaultModels).distinct() else listOf(model)
-
         for (tryModel in fallbackModels) {
             errText = ""
             try {
@@ -187,10 +189,10 @@ object TwixApiClient {
                     val cleanH = item.getString("text").replace("\u0000", "")
                     if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
                 }
-                val fullPrompt = if (filesTxt.isNotEmpty()) "\(prompt\n\n\)filesTxt" else prompt
+                val fullPrompt = if (filesTxt.isNotEmpty()) prompt + "\n\n" + filesTxt else prompt
                 val uContent: Any = if (imgsB64.isNotEmpty()) {
                     JSONArray().put(JSONObject().put("type", "text").put("text", fullPrompt)).apply {
-                        for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,\$b64")))
+                        for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + b64)))
                     }
                 } else fullPrompt
 
@@ -199,11 +201,11 @@ object TwixApiClient {
                 }
 
                 val reqB = Request.Builder().url(chatUrl).post(payload.toString().toRequestBody("application/json".toMediaType()))
-                if (key.isNotEmpty() && !(provIdx == 0 && key.startsWith("AIza"))) reqB.addHeader("Authorization", "Bearer \$key")
+                if (key.isNotEmpty() && !(provIdx == 0 && key.startsWith("AIza"))) reqB.addHeader("Authorization", "Bearer " + key)
 
                 client.newCall(reqB.build()).execute().use { r ->
                     if (!r.isSuccessful) {
-                        errText = "Ошибка (r.code): {r.body?.string()?.take(200)}"
+                        errText = "Ошибка (" + r.code + "): " + (r.body?.string()?.take(200) ?: "")
                         if (r.code == 404 && fallbackModels.size > 1) return@use
                     } else {
                         val reader = r.body?.byteStream()?.bufferedReader()
@@ -219,7 +221,7 @@ object TwixApiClient {
                                     fullAcc.append(delta)
                                     val fenceCount = Regex("```").findAll(fullAcc.toString()).count()
                                     val label = if (fenceCount % 2 == 1) "⚡ Пишу код" else "✦ Генерирую ответ"
-                                    onChunk(fullAcc.toString(), "$label • ${fullAcc.length} симв.")
+                                    onChunk(fullAcc.toString(), label + " • " + fullAcc.length + " симв.")
                                 }
                             } catch (_: Exception) {}
                         }
@@ -227,13 +229,13 @@ object TwixApiClient {
                 }
                 if (fullAcc.isNotEmpty()) break
             } catch (e: Exception) {
-                errText = "Сеть: ${e.message}"
+                errText = "Сеть: " + e.message
             }
         }
 
         val openFences = Regex("```").findAll(fullAcc.toString()).count()
         if (fullAcc.isNotEmpty() && openFences % 2 == 1) {
-            onChunk(fullAcc.toString(), "↻ Дописываю обрезанный код (\${fullAcc.length} симв.)...")
+            onChunk(fullAcc.toString(), "↻ Дописываю обрезанный код (" + fullAcc.length + " симв.)...")
             try {
                 val contMsgs = JSONArray()
                     .put(JSONObject().put("role", "system").put("content", finalSys))
@@ -242,7 +244,7 @@ object TwixApiClient {
                     .put(JSONObject().put("role", "user").put("content", "Продолжи код строго с последнего символа без повторений и закрой блок ```"))
                 val contPayload = JSONObject().put("model", model).put("messages", contMsgs).put("max_tokens", 16384)
                 val reqCont = Request.Builder().url(chatUrl).post(contPayload.toString().toRequestBody("application/json".toMediaType()))
-                if (key.isNotEmpty() && !(provIdx == 0 && key.startsWith("AIza"))) reqCont.addHeader("Authorization", "Bearer $key")
+                if (key.isNotEmpty() && !(provIdx == 0 && key.startsWith("AIza"))) reqCont.addHeader("Authorization", "Bearer " + key)
                 client.newCall(reqCont.build()).execute().use { r ->
                     if (r.isSuccessful) {
                         val extra = JSONObject(r.body?.string() ?: "").getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content", "")
