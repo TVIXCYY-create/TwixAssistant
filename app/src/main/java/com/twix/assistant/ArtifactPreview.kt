@@ -31,15 +31,15 @@ object ArtifactPreview {
 
         if (matches.isNotEmpty()) {
             matches.forEachIndexed { idx, m ->
-                val rawTag = m.groupValues[1].trim()
-                val code = m.groupValues[2].trim()
+                val rawTag = m.groupValues.get(1).trim()
+                val code = m.groupValues.get(2).trim()
                 if (code.isNotEmpty()) list.add(buildBlock(rawTag, code, idx))
             }
         } else {
             val openMatch = Regex("```([a-zA-Z0-9_.-]*)\\s*\\n(.*)\$", RegexOption.DOT_MATCHES_ALL).find(text)
             if (openMatch != null) {
-                val rawTag = openMatch.groupValues.trim()
-                val code = openMatch.groupValues.trim()
+                val rawTag = openMatch.groupValues.get(1).trim()
+                val code = openMatch.groupValues.get(2).trim()
                 if (code.length > 15) list.add(buildBlock(rawTag, code, 0))
             }
         }
@@ -48,7 +48,7 @@ object ArtifactPreview {
 
     fun extractImagePrompts(text: String): List<String> {
         return Regex("\\[IMG:\\s*([^\\]]+)\\]").findAll(text)
-            .map { it.groupValues.trim() }
+            .map { it.groupValues.get(1).trim() }
             .filter { it.isNotEmpty() }
             .toList()
     }
@@ -56,9 +56,7 @@ object ArtifactPreview {
     fun buildGenImageUrl(prompt: String, seed: Int): String {
         val enc = URLEncoder.encode(prompt, "UTF-8")
         val uniqueSeed = (System.currentTimeMillis() % 100000).toInt() + seed * 997
-                return "https://image.pollinations" + ".ai/prompt/" + enc + "?width=768&height=768&model=flux&nologo=true&enhance=true&seed=" + uniqueSeed
-
-        
+        return "https://image.pollinations" + ".ai/prompt/" + enc + "?width=768&height=768&model=flux&nologo=true&enhance=true&seed=" + uniqueSeed
     }
 
     private fun buildBlock(rawTag: String, code: String, idx: Int): CodeBlock {
@@ -77,8 +75,8 @@ object ArtifactPreview {
             is3D -> "3D // SCENE"
             low.contains("opentype") || low.contains("@font-face") -> "FONT // STUDIO"
             low.contains("slide") && (low.contains("next") || low.contains("prev") || low.contains("swiper")) -> "DECK // СЛАЙДЫ"
-            low.contains("chart") || low.contains("bar") && low.contains("canvas") -> "DATA // ГРАФИК"
-            low.contains("quiz") || low.contains("вопрос") && low.contains("балл") -> "QUIZ // ТЕСТ"
+            low.contains("chart") || (low.contains("bar") && low.contains("canvas")) -> "DATA // ГРАФИК"
+            low.contains("quiz") || (low.contains("вопрос") && low.contains("балл")) -> "QUIZ // ТЕСТ"
             low.contains("requestanimationframe") || low.contains("score") || low.contains("game") -> "GAME // ИГРА"
             isSvg || low.contains("poster") || low.contains("постер") -> "ART // ПОСТЕР"
             isInteractive -> "WEB // САЙТ"
@@ -100,7 +98,8 @@ object ArtifactPreview {
             isInteractive -> "twix_app"
             else -> "twix_file"
         }
-        val fileName = if (hasDot) rawTag else "\${prefix}_idx + 1.ext"
+        val num = idx + 1
+        val fileName = if (hasDot) rawTag else prefix + "_" + num + "." + ext
         return CodeBlock(ext, fileName, code, isInteractive, is3D, isMesh, kind)
     }
 
@@ -190,7 +189,7 @@ object ArtifactPreview {
             setPadding(4, 0, 4, 8)
         }
         val titleTv = TextView(ctx).apply {
-            text = "[${block.kindBadge}]  ${block.fileName}"
+            text = "[" + block.kindBadge + "]  " + block.fileName
             setTextColor(Color.parseColor("#D9FCED"))
             typeface = Typeface.MONOSPACE
             textSize = 12f
@@ -326,7 +325,7 @@ object ArtifactPreview {
             val file = File(exportDir, outName)
             file.writeText(block.code)
 
-            val uri: Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/octet-stream")
                 setPackage("com.stephaneginier.nomad")
@@ -338,5 +337,4 @@ object ArtifactPreview {
         }
     }
 }
-
 
