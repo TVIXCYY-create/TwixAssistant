@@ -7,12 +7,8 @@ import android.graphics.drawable.GradientDrawable
 import android.view.*
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
-import android.view.animation.OvershootInterpolator
 import android.widget.*
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.sin
+import kotlin.math.*
 
 class LegoMosaicHomeView(
     context: Context,
@@ -21,57 +17,20 @@ class LegoMosaicHomeView(
     private val onOpenVoice: () -> Unit
 ) : FrameLayout(context) {
 
-    private val mosaicCanvas: InteractiveLegoCanvas
+    private val artCanvas: PixelStarburstHomeCanvas
     private val quickInput: EditText
 
     init {
-        mosaicCanvas = InteractiveLegoCanvas(context).apply {
+        artCanvas = PixelStarburstHomeCanvas(context).apply {
             layoutParams = LayoutParams(-1, -1)
         }
-        addView(mosaicCanvas)
+        addView(artCanvas)
 
         val content = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 28, 36, 24)
+            setPadding(32, 24, 32, 24)
             layoutParams = LayoutParams(-1, -1)
         }
-
-        val microTop = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(4, 0, 4, 18)
-        }
-        microTop.addView(TextView(context).apply {
-            text = "think. made. repeat."
-            setTextColor(Color.parseColor("#8FB5AA"))
-            textSize = 11f
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        })
-        microTop.addView(TextView(context).apply {
-            text = "the details matter"
-            setTextColor(Color.parseColor("#8FB5AA"))
-            textSize = 11f
-        })
-        content.addView(microTop)
-
-        val heroTitle = TextView(context).apply {
-            text = "EVERYTHING I WANT\nWANTS ME MORE"
-            setTextColor(Color.parseColor("#D9FCED"))
-            textSize = 31f
-            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-            letterSpacing = 0.02f
-            setLineSpacing(4f, 0.96f)
-            alpha = 0f
-            translationY = 28f
-        }
-        content.addView(heroTitle)
-        heroTitle.animate().alpha(1f).translationY(0f).setDuration(550).setInterpolator(OvershootInterpolator(0.8f)).start()
-
-        content.addView(TextView(context).apply {
-            text = "rethink everything"
-            setTextColor(Color.parseColor("#8FB5AA"))
-            textSize = 12f
-            setPadding(4, 14, 0, 12)
-        })
 
         content.addView(View(context).apply {
             layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
@@ -90,7 +49,7 @@ class LegoMosaicHomeView(
                 setTextColor(Color.parseColor("#D9FCED"))
                 textSize = 11f
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#D907240F"))
+                    setColor(Color.parseColor("#E607240F"))
                     cornerRadius = 48f
                     setStroke(2, Color.parseColor(accentHex))
                 }
@@ -103,9 +62,9 @@ class LegoMosaicHomeView(
             })
         }
         addChip("Сайт в 3 файлах", "#405FFA", "Сделай сайт про курсы валют и как они рассчитываются")
-        addChip("3D для Nomad Sculpt", "#09BBC8", "Создай гладкую симметричную 3D-модель морской черепашки в формате .OBJ для Nomad Sculpt")
-        addChip("Макет в Figma", "#D9FCED", "Создай векторный UI-макет экрана приложения в формате .SVG для Figma")
-        addChip("Интерактивный тест", "#09BBC8", "Сделай интерактивный тест про меня на 10 вопросов прямо в чате и запиши ответы в Obsidian")
+        addChip("3D в Nomad Sculpt", "#09BBC8", "Подключись к Nomad Sculpt и создай гладкую 3D-модель морской черепашки")
+        addChip("Презентация в WPS", "#D9FCED", "Сделай презентацию про Петра 1 в стиле Пинтерест и открой в WPS Office")
+        addChip("Интерактивный тест", "#09BBC8", "Сделай интерактивный тест про меня на 10 вопросов прямо в чате")
         addChip("Постер / Арт", "#405FFA", "Сгенерируй концепт-постер про морских черепах")
         chipsScroll.addView(chipsRow)
         content.addView(chipsScroll)
@@ -114,7 +73,7 @@ class LegoMosaicHomeView(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E607240F"))
+                setColor(Color.parseColor("#EB07240F"))
                 cornerRadius = 48f
                 setStroke(2, Color.parseColor("#3B3664"))
             }
@@ -171,39 +130,70 @@ class LegoMosaicHomeView(
         addView(content)
     }
 
-    private class InteractiveLegoCanvas(ctx: Context) : View(ctx) {
-        private var wavePhase = 0f
-        private var breathAnim: ValueAnimator? = null
+    private class PixelStarburstHomeCanvas(ctx: Context) : View(ctx) {
+        private var phase = 0f
+        private var introProgress = 0f
+        private var loopAnim: ValueAnimator? = null
+        private var introAnim: ValueAnimator? = null
         private var rippleX = -1f
         private var rippleY = -1f
-        private var rippleRadius = 0f
-        private var rippleAlpha = 0f
+        private var rippleR = 0f
+        private var rippleA = 0f
         private var rippleAnim: ValueAnimator? = null
 
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val studLightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val studShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#55000000") }
-        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f; color = Color.parseColor("#33D9FCED") }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val blockPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val asciiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textAlign = Paint.Align.CENTER
+        }
+
+        private data class StarBurst(val nx: Float, val ny: Float, val nr: Float, val color: Int, val points: Int, val rotOffset: Float)
+        private val stars = listOf(
+            StarBurst(0.14f, 0.16f, 0.16f, Color.parseColor("#09BBC8"), 8, 0.2f),
+            StarBurst(0.38f, 0.14f, 0.18f, Color.parseColor("#405FFA"), 4, 0.0f),
+            StarBurst(0.62f, 0.18f, 0.17f, Color.parseColor("#3B3664"), 10, 0.4f),
+            StarBurst(0.86f, 0.24f, 0.20f, Color.parseColor("#09BBC8"), 8, 0.1f),
+            StarBurst(0.16f, 0.42f, 0.19f, Color.parseColor("#3B3664"), 8, 0.3f),
+            StarBurst(0.45f, 0.36f, 0.16f, Color.parseColor("#D9FCED"), 4, 0.0f),
+            StarBurst(0.22f, 0.66f, 0.18f, Color.parseColor("#09BBC8"), 8, 0.5f),
+            StarBurst(0.48f, 0.62f, 0.21f, Color.parseColor("#405FFA"), 10, 0.15f),
+            StarBurst(0.76f, 0.68f, 0.17f, Color.parseColor("#D9FCED"), 4, 0.0f),
+            StarBurst(0.32f, 0.80f, 0.15f, Color.parseColor("#07240F"), 6, 0.25f)
+        )
+
+        private val tvixGlyphs = listOf(
+            listOf("1111111", "0001000", "0001000", "0001000", "0001000", "0001000", "0001000"), // T
+            listOf("1100011", "1100011", "1100011", "0110110", "0110110", "0011100", "0001000"), // V
+            listOf("0111110", "0001000", "0001000", "0001000", "0001000", "0001000", "0111110"), // I
+            listOf("1100011", "0110110", "0011100", "0001000", "0011100", "0110110", "1100011")  // X
+        )
+
+        private val asciiChars = arrayOf("@", "S", "X", "8", "9", "0", "+", "=", "π", "√", "~")
 
         init { setLayerType(LAYER_TYPE_HARDWARE, null) }
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            breathAnim = ValueAnimator.ofFloat(0f, (2 * Math.PI).toFloat()).apply {
-                duration = 9000
+            introAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1100
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { introProgress = it.animatedValue as Float; invalidate() }
+                start()
+            }
+            loopAnim = ValueAnimator.ofFloat(0f, (2 * Math.PI).toFloat()).apply {
+                duration = 8000
                 repeatCount = ValueAnimator.INFINITE
                 interpolator = LinearInterpolator()
-                addUpdateListener {
-                    wavePhase = it.animatedValue as Float
-                    invalidate()
-                }
+                addUpdateListener { phase = it.animatedValue as Float; invalidate() }
                 start()
             }
         }
 
         override fun onDetachedFromWindow() {
-            breathAnim?.cancel()
+            introAnim?.cancel()
+            loopAnim?.cancel()
             super.onDetachedFromWindow()
         }
 
@@ -212,12 +202,12 @@ class LegoMosaicHomeView(
                 rippleX = event.x; rippleY = event.y
                 rippleAnim?.cancel()
                 rippleAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 950
+                    duration = 850
                     interpolator = DecelerateInterpolator()
                     addUpdateListener {
                         val f = it.animatedValue as Float
-                        rippleRadius = f * (width.coerceAtLeast(600) * 0.72f)
-                        rippleAlpha = 1f - f
+                        rippleR = f * (width.coerceAtLeast(600) * 0.72f)
+                        rippleA = 1f - f
                         invalidate()
                     }
                     start()
@@ -230,52 +220,168 @@ class LegoMosaicHomeView(
             val w = width.toFloat(); val h = height.toFloat()
             if (w <= 0f || h <= 0f) return
 
-            bgPaint.shader = LinearGradient(0f, 0f, 0f, h, Color.parseColor("#05170B"), Color.parseColor("#07240F"), Shader.TileMode.CLAMP)
-            canvas.drawRect(0f, 0f, w, h, bgPaint)
+            canvas.drawColor(Color.parseColor("#040906"))
 
-            val cell = 68f
-            val cols = (w / cell).toInt() + 1
-            val rows = (h / cell).toInt() + 1
+            val step = 16f
+            val cols = (w / step).toInt() + 1
+            val rows = (h / step).toInt() + 1
+            val minDim = min(w, h)
 
             for (r in 0 until rows) {
                 for (c in 0 until cols) {
-                    val left = c * cell; val top = r * cell
-                    val cx = left + cell / 2f; val cy = top + cell / 2f
-                    val normY = cy / h
-                    // Живая плавная волна стеклянных лего-блоков в нижней части постера
-                    val waveEdge = 0.56f + 0.07f * sin(c * 0.65f + wavePhase) + 0.04f * cos(c * 1.2f - wavePhase * 0.7f)
-                    if (normY < waveEdge) continue
+                    val x = c * step + step * 0.5f
+                    val y = r * step + step * 0.5f
+                    val checker = (r + c) % 2 == 0
+                    var bestWeight = 0f
+                    var bestColor = Color.parseColor("#07240F")
 
-                    val depth = ((normY - waveEdge) / (1f - waveEdge)).coerceIn(0f, 1f)
-                    val checker = ((r * 3 + c * 7) % 5)
-                    val shimmer = (18f * sin(wavePhase + r * 0.5f + c * 0.4f)).toInt()
-                    val alpha = (45 + depth * 165 + shimmer).toInt().coerceIn(30, 225)
-                    var baseColor = when (checker) {
-                        0 -> Color.argb(alpha, 217, 252, 237) // Frozen Water
-                        1 -> Color.argb(alpha, 9, 187, 200)   // Strong Cyan
-                        2 -> Color.argb(alpha, 59, 54, 100)   // Twilight Indigo
-                        else -> Color.argb(alpha, 16, 54, 38) // Deep Evergreen glass
-                    }
-
-                    if (rippleAlpha > 0.01f && rippleX >= 0f) {
-                        val band = abs(hypot(cx - rippleX, cy - rippleY) - rippleRadius)
-                        if (band < 105f) {
-                            val boost = ((1f - band / 105f) * rippleAlpha * 210).toInt()
-                            baseColor = Color.argb((alpha + boost).coerceAtMost(255), 217, 252, 237)
+                    for (s in stars) {
+                        val sx = s.nx * w; val sy = s.ny * h
+                        val dx = x - sx; val dy = y - sy
+                        val dist = hypot(dx, dy)
+                        val maxR = s.nr * minDim * introProgress * (0.91f + 0.09f * sin(phase * 1.4f + s.rotOffset * 12f))
+                        if (dist > maxR) continue
+                        val ang = atan2(dy, dx) + s.rotOffset + phase * 0.18f
+                        val ray = abs(cos(ang * (s.points / 2f))).pow(if (s.points == 4) 2.2f else 1.4f)
+                        val starR = maxR * (0.34f + 0.66f * ray)
+                        if (dist <= starR) {
+                            val wgt = (1f - dist / starR).coerceIn(0f, 1f)
+                            if (wgt > bestWeight) {
+                                bestWeight = wgt
+                                bestColor = s.color
+                            }
                         }
                     }
 
-                    tilePaint.color = baseColor
-                    canvas.drawRect(left + 2f, top + 2f, left + cell - 2f, top + cell - 2f, tilePaint)
-                    canvas.drawRect(left + 2f, top + 2f, left + cell - 2f, top + cell - 2f, borderPaint)
+                    // Интерактивная волна от касания пальцем
+                    if (rippleA > 0.01f && rippleX >= 0f) {
+                        val band = abs(hypot(x - rippleX, y - rippleY) - rippleR)
+                        if (band < 70f) {
+                            val boost = (1f - band / 70f) * rippleA
+                            if (boost > bestWeight) {
+                                bestWeight = boost
+                                bestColor = Color.parseColor("#D9FCED")
+                            }
+                        }
+                    }
 
-                    val studR = cell * 0.27f
-                    canvas.drawCircle(cx + 2.5f, cy + 3f, studR, studShadowPaint)
-                    studLightPaint.shader = RadialGradient(cx - studR * 0.3f, cy - studR * 0.3f, studR * 1.4f, Color.parseColor("#77FFFFFF"), Color.parseColor("#11000000"), Shader.TileMode.CLAMP)
-                    canvas.drawCircle(cx, cy, studR, studLightPaint)
+                    if (bestWeight > 0.04f) {
+                        val rad = (step * 0.46f) * (0.35f + 0.65f * bestWeight)
+                        dotPaint.color = if (!checker && bestWeight < 0.65f) Color.parseColor("#07240F") else bestColor
+                        canvas.drawCircle(x, y, rad, dotPaint)
+                    } else if ((r * 7 + c * 13) % 19 == 0) {
+                        val twinkle = (55 + 55 * sin(phase * 2f + r + c)).toInt()
+                        dotPaint.color = Color.argb(twinkle.coerceIn(15, 130), 217, 252, 237)
+                        canvas.drawCircle(x, y, 2.3f, dotPaint)
+                    }
                 }
             }
+
+            drawAsciiTurtle(canvas, w, h)
+            drawTvixAsciiTitle(canvas, w, h)
+        }
+        private fun drawAsciiTurtle(canvas: Canvas, w: Float, h: Float) {
+            val turtleGrid = listOf(
+                "0000011100000",
+                "0000122210000",
+                "0000012100000",
+                "0111013101110",
+                "1232123212321",
+                "1221233321221",
+                "0110233320110",
+                "0000233320000",
+                "0000123210000",
+                "0011012101100",
+                "0121001001210",
+                "0000001000000"
+            )
+            val cell = (min(w, h) * 0.036f).coerceIn(22f, 36f)
+            val swimX = w * 0.10f + cos(phase * 0.8f) * 8f
+            val swimY = h * 0.34f + sin(phase * 1.2f) * 14f
+            val flipperShift = sin(phase * 2.4f) * 4f
+            asciiPaint.textSize = cell * 0.44f
+
+            canvas.save()
+            canvas.rotate(sin(phase * 0.9f) * 3.5f, swimX + cell * 6.5f, swimY + cell * 6f)
+
+            glowPaint.shader = RadialGradient(
+                swimX + cell * 6.5f, swimY + cell * 6f, cell * 8f,
+                Color.parseColor("#6609BBC8"), Color.TRANSPARENT, Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(swimX + cell * 6.5f, swimY + cell * 6f, cell * 8f, glowPaint)
+
+            for (r in turtleGrid.indices) {
+                val row = turtleGrid[r]
+                for (c in row.indices) {
+                    val v = row[c]
+                    if (v == '0') continue
+                    val isFlipper = (c <= 3 || c >= 9) && r in 3..6
+                    val px = swimX + c * cell
+                    val py = swimY + r * cell + (if (isFlipper) flipperShift else 0f)
+                    val pulse = 0.84f + 0.16f * sin(phase * 1.8f + r * 0.4f + c * 0.3f)
+
+                    blockPaint.color = when (v) {
+                        '3' -> Color.argb((235 * pulse * introProgress).toInt(), 217, 252, 237)
+                        '2' -> Color.argb((205 * pulse * introProgress).toInt(), 9, 187, 200)
+                        else -> Color.argb((160 * pulse * introProgress).toInt(), 64, 95, 250)
+                    }
+                    canvas.drawRect(px + 1f, py + 1f, px + cell - 1f, py + cell - 1f, blockPaint)
+
+                    asciiPaint.color = if (v == '3') Color.parseColor("#07240F") else Color.parseColor("#D9FCED")
+                    val ch = asciiChars[(r * 5 + c * 3 + (phase * 3).toInt()) % asciiChars.size]
+                    canvas.drawText(ch, px + cell * 0.5f, py + cell * 0.66f, asciiPaint)
+                }
+            }
+            canvas.restore()
+        }
+
+        private fun drawTvixAsciiTitle(canvas: Canvas, w: Float, h: Float) {
+            val pxSize = (w * 0.0175f).coerceIn(11f, 20f)
+            val letterW = 7 * pxSize
+            val gap = pxSize * 1.6f
+            val totalW = 4 * letterW + 3 * gap
+            val startX = (w - totalW - w * 0.05f).coerceAtLeast(w * 0.34f)
+            val startY = h * 0.47f
+            asciiPaint.textSize = pxSize * 0.78f
+
+            for (li in tvixGlyphs.indices) {
+                val letterReveal = ((introProgress * 1.4f) - li * 0.12f).coerceIn(0f, 1f)
+                if (letterReveal <= 0.02f) continue
+                val glyph = tvixGlyphs[li]
+                val gx = startX + li * (letterW + gap)
+                val floatY = startY + sin(phase * 1.3f + li * 0.9f) * 4f + (1f - letterReveal) * 24f
+
+                for (r in glyph.indices) {
+                    for (c in glyph[r].indices) {
+                        val bx = gx + c * pxSize
+                        val by = floatY + r * pxSize
+                        if (glyph[r][c] == '1') {
+                            blockPaint.color = Color.argb((255 * letterReveal).toInt(), 217, 252, 237)
+                            canvas.drawRect(bx, by, bx + pxSize, by + pxSize, blockPaint)
+                            if ((r + c) % 3 == 0) {
+                                asciiPaint.color = Color.parseColor("#07240F")
+                                asciiPaint.drawText(asciiChars[(r + c + li + (phase * 2).toInt()) % asciiChars.size], bx + pxSize * 0.5f, by + pxSize * 0.78f, asciiPaint)
+                            }
+                        } else if ((r + c) % 2 == 0) {
+                            asciiPaint.color = Color.argb((150 * letterReveal).toInt(), 217, 252, 237)
+                            canvas.drawText(asciiChars[(r * 3 + c + li + (phase * 2).toInt()) % asciiChars.size], bx + pxSize * 0.5f, by + pxSize * 0.78f, asciiPaint)
+                        }
+                    }
+                }
+            }
+
+            val sparkScale = 0.85f + 0.25f * sin(phase * 2.5f)
+            drawPixelSparkle(canvas, startX + totalW - pxSize * 1.5f, startY - pxSize * 1.2f, pxSize * 0.85f * sparkScale)
+            drawPixelSparkle(canvas, startX + pxSize * 1.5f, startY + 7 * pxSize + pxSize * 1.4f, pxSize * 0.95f * sparkScale)
+        }
+
+        private fun drawPixelSparkle(canvas: Canvas, cx: Float, cy: Float, u: Float) {
+            blockPaint.color = Color.parseColor("#D9FCED")
+            canvas.drawRect(cx - u * 0.5f, cy - u * 3.5f, cx + u * 0.5f, cy + u * 3.5f, blockPaint)
+            canvas.drawRect(cx - u * 3.5f, cy - u * 0.5f, cx + u * 3.5f, cy + u * 0.5f, blockPaint)
+            canvas.drawRect(cx - u * 1.5f, cy - u * 1.5f, cx + u * 1.5f, cy + u * 1.5f, blockPaint)
         }
     }
 }
+
 
