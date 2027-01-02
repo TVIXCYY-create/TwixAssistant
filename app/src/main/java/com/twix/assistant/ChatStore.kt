@@ -193,6 +193,15 @@ object ChatStore {
         saveChats(ctx, list)
         return c
     }
+        fun attachChatToProject(ctx: Context, chatId: String, projectId: String) {
+        val list = getChats(ctx)
+        val idx = list.indexOfFirst { it.id == chatId }
+        if (idx != -1) {
+            list[idx] = list[idx].copy(projectId = projectId, updatedAt = System.currentTimeMillis())
+            saveChats(ctx, list)
+        }
+        }
+        
 
     fun renameChat(ctx: Context, chatId: String, newTitle: String) {
         val clean = newTitle.trim()
