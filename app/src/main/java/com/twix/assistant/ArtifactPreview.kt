@@ -56,8 +56,9 @@ object ArtifactPreview {
     fun buildGenImageUrl(prompt: String, seed: Int): String {
         val enc = URLEncoder.encode(prompt, "UTF-8")
         val uniqueSeed = (System.currentTimeMillis() % 100000).toInt() + seed * 997
-        val host = "image.pollinations" + ".ai"
-        return "https://\$host/prompt/\(enc?width=768&height=768&model=flux&nologo=true&enhance=true&seed=\)uniqueSeed"
+                return "https://image.pollinations" + ".ai/prompt/" + enc + "?width=768&height=768&model=flux&nologo=true&enhance=true&seed=" + uniqueSeed
+
+        
     }
 
     private fun buildBlock(rawTag: String, code: String, idx: Int): CodeBlock {
