@@ -1,21 +1,18 @@
-package com.twix.assistant
+ package com.twix.assistant
 
 import android.app.Dialog
 import android.content.*
 import android.graphics.*
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.view.*
-import android.webkit.*
 import android.widget.*
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.OutputStream
-import java.net.URL
 import java.net.URLEncoder
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -81,7 +78,6 @@ object ArtifactPreview {
         }
         return list
     }
-
     fun bundleWebFiles(blocks: List<CodeBlock>): BundledWebProject? {
         val htmlBlock = blocks.lastOrNull { it.fileName.endsWith(".html", true) || it.lang == "html" }
         val cssBlock = blocks.lastOrNull { it.fileName.endsWith(".css", true) || it.lang == "css" }
@@ -151,7 +147,7 @@ object ArtifactPreview {
         val isSvg = lang == "svg" || (low.trimStart().startsWith("<svg") && !low.contains("<html"))
 
         val isInlineWidget = !is3D && !isSvg && (
-            tagLow.contains("widget") || low.contains("chart") || low.contains("quiz") ||
+            tagLow.contains("widget") || low.contains("twix.savetoobsidian") ||
             (low.contains("<table") && !low.contains("<!doctype"))
         )
 
@@ -178,7 +174,7 @@ object ArtifactPreview {
             TargetApp.WPS_OFFICE -> "✦ DOC // WPS OFFICE"
             TargetApp.FIGMA -> "✦ UI // FIGMA VECTOR"
             TargetApp.SPLIT_WEB -> "✦ WEB // SPLIT-SCREEN"
-            TargetApp.INLINE_ONLY -> if (isInlineWidget) "✦ WIDGET // В ЧАТЕ" else "✦ CODE // " + lang.uppercase()
+            TargetApp.INLINE_ONLY -> if (isInlineWidget) "✦ INTERACTIVE // В ЧАТЕ" else "✦ CODE // " + lang.uppercase()
         }
 
         val ext = when {
@@ -201,7 +197,6 @@ object ArtifactPreview {
         val isInteractive = is3D || isSvg || isDeck || isFullWeb || isInlineWidget
         return CodeBlock(ext, fileName, code, isInteractive, is3D, isMesh, kind, target)
     }
-
     fun stripTagsAndCode(text: String): String {
         return text
             .replace(Regex("```[a-zA-Z0-9_.-]*\\s*\\n.*?```", RegexOption.DOT_MATCHES_ALL), "")
@@ -237,94 +232,129 @@ object ArtifactPreview {
         }
     }
 
+    fun saveToPublicDownloads(ctx: Context, fileName: String, content: ByteArray, mimeType: String): Uri? {
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Twix")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            ctx.contentResolver.openOutputStream(uri)?.use { it.write(content) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                ctx.contentResolver.update(uri, values, null, null)
+            }
+            uri
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun openInNomadSculpt(ctx: Context, block: CodeBlock) {
+        val objClean = normalizeObjText(block.code)
+        val outName = if (block.isMeshFile) block.fileName else block.fileName.substringBeforeLast(".") + ".obj"
+        saveToPublicDownloads(ctx, outName, objClean.toByteArray(Charsets.UTF_8), "application/octet-stream")
+
         try {
             val exportDir = File(ctx.cacheDir, "twix_exports").apply { if (!exists()) mkdirs() }
-            val outName = if (block.isMeshFile) block.fileName else block.fileName.substringBeforeLast(".") + ".obj"
-            val file = File(exportDir, outName)
-            file.writeText(normalizeObjText(block.code), Charsets.UTF_8)
-
+            val file = File(exportDir, outName).apply { writeText(objClean, Charsets.UTF_8) }
             val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
+
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "*/*")
                 setPackage("com.stephaneginier.nomad")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (viewIntent.resolveActivity(ctx.packageManager) != null) {
-                ctx.startActivity(viewIntent)
+            ctx.startActivity(viewIntent)
+            Toast.makeText(ctx, "Открываю в Nomad Sculpt (Загрузки/Twix/$outName)", Toast.LENGTH_LONG).show()
+            return
+        } catch (_: Exception) {}
+
+        try {
+            val launch = ctx.packageManager.getLaunchIntentForPackage("com.stephaneginier.nomad")
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(launch)
+                Toast.makeText(ctx, "Nomad Sculpt запущен! Импортируй из Загрузки/Twix/$outName", Toast.LENGTH_LONG).show()
                 return
             }
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/octet-stream"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                setPackage("com.stephaneginier.nomad")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            if (sendIntent.resolveActivity(ctx.packageManager) != null) {
-                ctx.startActivity(sendIntent)
-            } else {
-                Toast.makeText(ctx, "3D-модель открыта в правом Split-Screen (Nomad Sculpt не найден)", Toast.LENGTH_SHORT).show()
-            }
-        } catch (_: Exception) {
-            Toast.makeText(ctx, "3D-модель открыта в правом Split-Screen", Toast.LENGTH_SHORT).show()
-        }
+        } catch (_: Exception) {}
+
+        Toast.makeText(ctx, "3D-сцена открыта справа (файл в Загрузки/Twix/$outName)", Toast.LENGTH_LONG).show()
     }
 
     fun openInWpsOffice(ctx: Context, block: CodeBlock) {
-        try {
-            val exportDir = File(ctx.cacheDir, "twix_exports").apply { if (!exists()) mkdirs() }
-            val baseName = block.fileName.substringBeforeLast(".")
-            val wpsHtml = if (block.code.contains("<html", true)) block.code else {
-                "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"UTF-8\"><title>" + baseName + "</title>" +
-                    "<style>@page{size:landscape;margin:16mm;}body{font-family:sans-serif;background:#07240F;color:#D9FCED;padding:24px;}.slide,section{page-break-after:always;background:#0D192B;border:1px solid #3B3664;border-radius:20px;padding:36px;margin-bottom:24px;}h1,h2{color:#09BBC8;}</style>" +
-                    "</head><body>" + block.code + "</body></html>"
-            }
-            val file = File(exportDir, baseName + ".html")
-            file.writeText(wpsHtml, Charsets.UTF_8)
+        val baseName = block.fileName.substringBeforeLast(".")
+        val wpsHtml = if (block.code.contains("<html", true)) block.code else {
+            "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"UTF-8\"><title>" + baseName + "</title>" +
+                "<style>@page{size:landscape;margin:14mm;}body{font-family:sans-serif;background:#07240F;color:#D9FCED;padding:24px;}.slide,section{page-break-after:always;background:#0D192B;border:1px solid #3B3664;border-radius:20px;padding:36px;margin-bottom:24px;}h1,h2{color:#09BBC8;}img{max-width:100%;border-radius:14px;}</style>" +
+                "</head><body>" + block.code + "</body></html>"
+        }
+        val outName = baseName + ".html"
+        saveToPublicDownloads(ctx, outName, wpsHtml.toByteArray(Charsets.UTF_8), "text/html")
 
-            val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
-            val wpsPackages = listOf("cn.wps.moffice_eng", "cn.wps.moffice", "cn.wps.moffice_i18n")
-            for (pkg in wpsPackages) {
+        val exportDir = File(ctx.cacheDir, "twix_exports").apply { if (!exists()) mkdirs() }
+        val file = File(exportDir, outName).apply { writeText(wpsHtml, Charsets.UTF_8) }
+        val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
+
+        val wpsPackages = listOf("cn.wps.moffice_eng", "cn.wps.moffice", "cn.wps.moffice_i18n")
+        for (pkg in wpsPackages) {
+            try {
                 val intent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, "text/html")
                     setPackage(pkg)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                if (intent.resolveActivity(ctx.packageManager) != null) {
-                    ctx.startActivity(intent)
-                    return
-                }
-            }
-        } catch (_: Exception) {}
+                ctx.startActivity(intent)
+                Toast.makeText(ctx, "Открыто в WPS Office (Загрузки/Twix/$outName)", Toast.LENGTH_LONG).show()
+                return
+            } catch (_: Exception) {}
+        }
+
+        try {
+            val chooser = Intent.createChooser(
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "text/html")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                },
+                "Открыть презентацию в WPS Office"
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            ctx.startActivity(chooser)
+        } catch (_: Exception) {
+            Toast.makeText(ctx, "Файл сохранён в Загрузки/Twix/$outName", Toast.LENGTH_LONG).show()
+        }
     }
 
     fun openInFigma(ctx: Context, block: CodeBlock) {
-        try {
-            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Figma Vector SVG", block.code))
-            Toast.makeText(ctx, "SVG скопирован в буфер для Figma и открыт справа", Toast.LENGTH_SHORT).show()
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Figma Vector SVG", block.code))
+        val outName = if (block.fileName.endsWith(".svg", true)) block.fileName else block.fileName.substringBeforeLast(".") + ".svg"
+        saveToPublicDownloads(ctx, outName, block.code.toByteArray(Charsets.UTF_8), "image/svg+xml")
 
-            val exportDir = File(ctx.cacheDir, "twix_exports").apply { if (!exists()) mkdirs() }
-            val outName = if (block.fileName.endsWith(".svg", true)) block.fileName else block.fileName.substringBeforeLast(".") + ".svg"
-            val file = File(exportDir, outName)
-            file.writeText(block.code, Charsets.UTF_8)
+        val exportDir = File(ctx.cacheDir, "twix_exports").apply { if (!exists()) mkdirs() }
+        val file = File(exportDir, outName).apply { writeText(block.code, Charsets.UTF_8) }
+        val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
 
-            val uri: Uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", file)
-            for (pkg in listOf("com.figma.mirror", "com.figma.android")) {
+        for (pkg in listOf("com.figma.mirror", "com.figma.android")) {
+            try {
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "image/svg+xml"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     setPackage(pkg)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                if (intent.resolveActivity(ctx.packageManager) != null) {
-                    ctx.startActivity(intent)
-                    return
-                }
-            }
-        } catch (_: Exception) {}
+                ctx.startActivity(intent)
+                Toast.makeText(ctx, "SVG передан в Figma и скопирован в буфер", Toast.LENGTH_SHORT).show()
+                return
+            } catch (_: Exception) {}
+        }
+        Toast.makeText(ctx, "SVG скопирован в буфер для Figma (Загрузки/Twix/$outName)", Toast.LENGTH_LONG).show()
     }
-
     fun writeZipToStream(out: OutputStream, blocks: List<CodeBlock>) {
         ZipOutputStream(out).use { zos ->
             val usedNames = mutableSetOf<String>()
@@ -422,27 +452,37 @@ object ArtifactPreview {
 
     fun wrapObjInNomadViewerHtml(objData: String): String {
         val escaped = normalizeObjText(objData).replace("\\", "\\\\").replace("`", "\\`").replace("\$", "\\\$")
-        val cdn = "cdnjs.cloudflare" + ".com"
         return "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1,user-scalable=no'>" +
-            "<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#07240F;}canvas{display:block;width:100%;height:100%;}</style>" +
-            "<script src=\"https://" + cdn + "/ajax/libs/three.js/r128/three.min.js\"></script>" +
-            "<script src=\"https://" + cdn + "/ajax/libs/three.js/r128/examples/js/controls/OrbitControls.js\"></script>" +
-            "<script src=\"https://" + cdn + "/ajax/libs/three.js/r128/examples/js/loaders/OBJLoader.js\"></script></head><body><script>" +
-            "const scene=new THREE.Scene();scene.background=new THREE.Color(0x07240F);" +
-            "const camera=new THREE.PerspectiveCamera(45,window.innerWidth/window.innerHeight,0.01,1000);camera.position.set(0,1.5,4);" +
-            "const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(window.innerWidth,window.innerHeight);renderer.setPixelRatio(window.devicePixelRatio);document.body.appendChild(renderer.domElement);" +
-            "const controls=new THREE.OrbitControls(camera,renderer.domElement);controls.enableDamping=true;" +
-            "scene.add(new THREE.AmbientLight(0xffffff,0.5));const k=new THREE.DirectionalLight(0xD9FCED,1.1);k.position.set(4,6,5);scene.add(k);" +
-            "const r=new THREE.DirectionalLight(0x405FFA,0.6);r.position.set(-4,-2,-4);scene.add(r);" +
-            "const mat=new THREE.MeshStandardMaterial({color:0x09BBC8,roughness:0.35,metalness:0.08});" +
-            "const obj=new THREE.OBJLoader().parse(`" + escaped + "`);" +
-            "obj.traverse(c=>{if(c.isMesh){c.material=mat;c.geometry.computeVertexNormals();}});" +
-            "const box=new THREE.Box3().setFromObject(obj);const c=box.getCenter(new THREE.Vector3());const s=box.getSize(new THREE.Vector3()).length()||1;" +
-            "obj.position.sub(c);obj.scale.setScalar(2.2/s);scene.add(obj);" +
-            "function anim(){requestAnimationFrame(anim);controls.update();renderer.render(scene,camera);}anim();" +
+            "<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#07240F;color:#D9FCED;font-family:monospace;}" +
+            "#hud{position:fixed;top:12px;left:12px;font-size:11px;background:rgba(11,38,24,0.85);padding:6px 12px;border-radius:16px;border:1px solid #09BBC8;}" +
+            "canvas{display:block;width:100%;height:100%;touch-action:none;}</style></head><body>" +
+            "<div id='hud'>✦ 3D VIEWPORT • Вращай пальцем</div><canvas id='c'></canvas><script>" +
+            "const raw=`" + escaped + "`;const verts=[],faces=[];" +
+            "raw.split(/\\r?\\n/).forEach(l=>{const p=l.trim().split(/\\s+/);" +
+            "if(p[0]==='v'&&p.length>=4)verts.push([+p[1],+p[2],+p[3]]);" +
+            "else if(p[0]==='f'&&p.length>=4){const idx=p.slice(1).map(s=>parseInt(s.split('/')[0],10)-1).filter(n=>!isNaN(n));if(idx.length>=3)faces.push(idx);}});" +
+            "let minX=1e9,maxX=-1e9,minY=1e9,maxY=-1e9,minZ=1e9,maxZ=-1e9;" +
+            "verts.forEach(v=>{if(v[0]<minX)minX=v[0];if(v[0]>maxX)maxX=v[0];if(v[1]<minY)minY=v[1];if(v[1]>maxY)maxY=v[1];if(v[2]<minZ)minZ=v[2];if(v[2]>maxZ)maxZ=v[2];});" +
+            "const cx=(minX+maxX)/2||0,cy=(minY+maxY)/2||0,cz=(minZ+maxZ)/2||0,sc=2.2/(Math.max(maxX-minX,maxY-minY,maxZ-minZ)||1);" +
+            "const nv=verts.map(v=>[(v[0]-cx)*sc,(v[1]-cy)*sc,(v[2]-cz)*sc]);" +
+            "const cv=document.getElementById('c'),ctx=cv.getContext('2d');let W,H,rx=0.4,ry=0.6,drag=false,lx=0,ly=0;" +
+            "function rs(){W=cv.width=innerWidth*devicePixelRatio;H=cv.height=innerHeight*devicePixelRatio;}addEventListener('resize',rs);rs();" +
+            "cv.addEventListener('pointerdown',e=>{drag=true;lx=e.clientX;ly=e.clientY;});addEventListener('pointerup',()=>drag=false);" +
+            "addEventListener('pointermove',e=>{if(!drag)return;ry+=(e.clientX-lx)*0.012;rx+=(e.clientY-ly)*0.012;lx=e.clientX;ly=e.clientY;});" +
+            "function draw(){requestAnimationFrame(draw);if(!drag)ry+=0.006;ctx.clearRect(0,0,W,H);" +
+            "if(!nv.length){ctx.fillStyle='#D9FCED';ctx.font='28px sans-serif';ctx.fillText('Пустая геометрия .OBJ',40,H/2);return;}" +
+            "const cosY=Math.cos(ry),sinY=Math.sin(ry),cosX=Math.cos(rx),sinX=Math.sin(rx),fov=Math.min(W,H)*0.65;" +
+            "const pr=nv.map(v=>{const x1=v[0]*cosY-v[2]*sinY,z1=v[0]*sinY+v[2]*cosY,y2=v[1]*cosX-z1*sinX,z2=v[1]*sinX+z1*cosX+4.2;const k=fov/z2;return [W/2+x1*k,H/2-y2*k,z2];});" +
+            "if(faces.length){const sorted=faces.map(f=>({f,z:f.reduce((s,i)=>s+(pr[i]?pr[i][2]:0),0)/f.length})).sort((a,b)=>b.z-a.z);" +
+            "sorted.forEach(({f})=>{const p0=pr[f[0]],p1=pr[f[1]],p2=pr[f[2]];if(!p0||!p1||!p2)return;" +
+            "const cross=(p1[0]-p0[0])*(p2[1]-p0[1])-(p1[1]-p0[1])*(p2[0]-p0[0]);const shade=Math.min(1,Math.max(0.25,Math.abs(cross)/18000+0.35));" +
+            "ctx.beginPath();ctx.moveTo(p0[0],p0[1]);for(let i=1;i<f.length;i++)if(pr[f[i]])ctx.lineTo(pr[f[i]][0],pr[f[i]][1]);ctx.closePath();" +
+            "ctx.fillStyle='rgba(9,'+Math.round(187*shade)+','+Math.round(200*shade)+',0.88)';ctx.fill();ctx.strokeStyle='rgba(217,252,237,0.22)';ctx.lineWidth=1;ctx.stroke();});" +
+            "}else{ctx.fillStyle='#D9FCED';pr.forEach(p=>ctx.fillRect(p[0],p[1],4,4));}}draw();" +
             "</script></body></html>"
     }
 }
+
 
  
 
