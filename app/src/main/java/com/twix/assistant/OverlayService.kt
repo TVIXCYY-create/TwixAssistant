@@ -36,16 +36,11 @@ class OverlayService : Service() {
     private var isSpeaking = false
     private var isServiceAlive = true
     private var activeQueryMode = false
+    private var isRecognizerBusy = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val wakeAliases = listOf("твикс", "twix", "твик", "твикса", "твиксу", "фикс", "микс", "двикс")
-    private val models = listOf(
-        "rg-nvidia-nemotron-3.5-super-vl-free",
-        "rg-nvidia-nemotron-3-ultra-550b-a55b-free",
-        "rg-google-gemma-4-31b-it-free",
-        "rg-openrouter-free"
-    )
-    private val client = OkHttpClient.Builder().connectTimeout(25, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).build()
+    private val wakeAliases = listOf("твикс", "twix", "твик", "твикса", "твиксу")
+    private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).build()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,11 +54,11 @@ class OverlayService : Service() {
 
     private fun startForegroundNotification() {
         val channelId = "twix_overlay_channel"
-        val channel = NotificationChannel(channelId, "Твикс активен", NotificationManager.IMPORTANCE_LOW)
+        val channel = NotificationChannel(channelId, "Твикс Портал", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         val notification = Notification.Builder(this, channelId)
-            .setContentTitle("TWIX // PORTAL ACTIVE")
-            .setContentText("Скажи «Твикс» или нажми на кружочек")
+            .setContentTitle("✦ Твикс Портал")
+            .setContentText("Нажми на кружок или скажи «Твикс»")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -83,11 +78,11 @@ class OverlayService : Service() {
         if (SpeechRecognizer.isRecognitionAvailable(this)) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
             speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onReadyForSpeech(params: Bundle?) { isRecognizerBusy = true }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
+                override fun onEndOfSpeech() { isRecognizerBusy = false }
                 override fun onEvent(eventType: Int, params: Bundle?) {}
 
                 override fun onPartialResults(partialResults: Bundle?) {
@@ -102,13 +97,21 @@ class OverlayService : Service() {
                 }
 
                 override fun onError(error: Int) {
+                    isRecognizerBusy = false
                     activeQueryMode = false
                     portalView.isListening = false
                     portalView.invalidate()
-                    scheduleBackgroundListen(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 450L)
+                    // Увеличенная пауза исключает спам перезапуска микрофона
+                    val delay = when (error) {
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2500L
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 1800L
+                        else -> 2200L
+                    }
+                    scheduleBackgroundListen(delay)
                 }
 
                 override fun onResults(results: Bundle?) {
+                    isRecognizerBusy = false
                     val variants = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                     val wasActive = activeQueryMode
                     activeQueryMode = false
@@ -119,8 +122,7 @@ class OverlayService : Service() {
                         ?: variants.firstOrNull()?.trim() ?: ""
 
                     if (bestMatch.isNotEmpty()) {
-                        val lower = bestMatch.lowercase()
-                        val hasWake = wakeAliases.any { lower.contains(it) }
+                        val hasWake = wakeAliases.any { bestMatch.lowercase().contains(it) }
                         if (wasActive || hasWake) {
                             var cleanCmd = bestMatch
                             for (w in wakeAliases) {
@@ -128,40 +130,37 @@ class OverlayService : Service() {
                             }
                             if (cleanCmd.isEmpty()) {
                                 speakText("Да, слушаю?")
-                                mainHandler.postDelayed({ startSingleListening() }, 1200L)
-                                return
+                                mainHandler.postDelayed({ startSingleListening() }, 1300L)
                             } else {
                                 sendVoiceQuery(cleanCmd)
-                                return
                             }
+                            return
                         }
                     }
-                    scheduleBackgroundListen(350L)
+                    scheduleBackgroundListen(1500L)
                 }
             })
-            scheduleBackgroundListen(600L)
+            scheduleBackgroundListen(900L)
         }
     }
+
     private fun scheduleBackgroundListen(delayMs: Long) {
         if (!isServiceAlive) return
-        mainHandler.postDelayed({
-            if (!isServiceAlive || isSpeaking || activeQueryMode) {
-                if (isServiceAlive && !activeQueryMode) scheduleBackgroundListen(800L)
-                return@postDelayed
-            }
+        mainHandler.removeCallbacksAndMessages("listen_token")
+        mainHandler.postAtTime({
+            if (!isServiceAlive || isSpeaking || activeQueryMode || isRecognizerBusy) return@postAtTime
             startRecognizer(isManualTap = false)
-        }, delayMs)
+        }, "listen_token", SystemClock.uptimeMillis() + delayMs)
     }
 
     private fun startSingleListening() {
-        if (isSpeaking) {
-            tts?.stop()
-            isSpeaking = false
-        }
+        if (isSpeaking) { tts?.stop(); isSpeaking = false }
+        mainHandler.removeCallbacksAndMessages("listen_token")
         startRecognizer(isManualTap = true)
     }
 
     private fun startRecognizer(isManualTap: Boolean) {
+        if (isRecognizerBusy) return
         try {
             activeQueryMode = isManualTap
             portalView.isListening = isManualTap
@@ -169,136 +168,86 @@ class OverlayService : Service() {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ru-RU")
-                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1600L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
             }
-            speechRecognizer?.cancel()
             speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
+            isRecognizerBusy = false
             activeQueryMode = false
             portalView.isListening = false
             portalView.invalidate()
-            scheduleBackgroundListen(1000L)
+            scheduleBackgroundListen(2500L)
         }
     }
 
     private fun stopListening() {
         activeQueryMode = false
+        isRecognizerBusy = false
         portalView.isListening = false
         portalView.invalidate()
         try { speechRecognizer?.cancel() } catch (_: Exception) {}
-        scheduleBackgroundListen(1500L)
+        scheduleBackgroundListen(2500L)
     }
 
     private fun speakText(text: String) {
-        if (!isTtsReady) {
-            scheduleBackgroundListen(500L)
-            return
-        }
+        if (!isTtsReady) { scheduleBackgroundListen(1000L); return }
         isSpeaking = true
+        isRecognizerBusy = false
         try { speechRecognizer?.cancel() } catch (_: Exception) {}
         val clean = text.replace(Regex("[*#\\[\\]]"), "")
         tts?.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "twix_utt")
-        val waitMs = (clean.length * 65L).coerceIn(1500L, 15000L)
+        val waitMs = (clean.length * 62L).coerceIn(1500L, 14000L)
         mainHandler.postDelayed({
             isSpeaking = false
-            scheduleBackgroundListen(400L)
+            scheduleBackgroundListen(900L)
         }, waitMs)
-    }
-
-    private fun isScreenRequest(q: String): Boolean {
-        val l = q.lowercase()
-        val keys = listOf("экран", "нажми", "кликни", "открой", "листай", "пролистай", "свайп", "назад", "домой", "что тут", "что здесь", "посмотри", "видишь")
-        return keys.any { l.contains(it) }
     }
 
     private fun sendVoiceQuery(prompt: String) {
         val prefs = getSharedPreferences("twix_prefs", MODE_PRIVATE)
         val gKey = (prefs.getString("key_prov_0", "") ?: "").trim()
-        val rgKey = (prefs.getString("key_prov_1", "") ?: "").trim()
-
-        if (gKey.isBlank() && rgKey.isBlank()) {
-            speakText("Сначала впиши ключ API в настройках.")
+        if (gKey.isBlank()) {
+            speakText("Впиши ключ Google Gemini в настройках.")
             return
         }
 
         val acc = TwixAccessibilityService.instance
-        val screenInfo = if (isScreenRequest(prompt)) {
-            if (acc != null) {
-                "\n\nСОДЕРЖИМОЕ ТЕКУЩЕГО ЭКРАНА ПЛАНШЕТА:\n${acc.dumpScreenElements()}\n" +
-                "Если тебя просят нажать, открыть, пролистать или вернуться назад — ответь коротко голосом и добавь в конце ОДНУ команду:\n" +
-                "[TAP: X, Y] — чтобы нажать по координатам\n" +
-                "[SWIPE: вниз] (или вверх/влево/вправо) — чтобы пролистать\n" +
-                "[BACK] — кнопка Назад\n" +
-                "[HOME] — на рабочий стол"
-            } else {
-                "\n\n(Примечание: служба управления экраном выключена. Скажи хозяйке, чтобы включила «Твикс» в Настройках -> Специальные возможности)."
-            }
-        } else ""
-
-        val sys = VaultManager.systemPrompt + "\nОтвечай коротко и по делу, так как ответ будет зачитан голосом.\nПАМЯТЬ:\n" + VaultManager.readMemoryCompact(this) + screenInfo
-        val start = prefs.getInt("model_index", 0)
+        val screenInfo = if (acc != null) "\nЭКРАН:\n${acc.dumpScreenElements()}\nКоманды: [TAP: X, Y], [SWIPE: вниз/вверх], [BACK], [HOME]" else ""
+        val sys = VaultManager.systemPrompt + "\nОтвечай коротко для голосовой озвучки.\n" + VaultManager.readMemoryCompact(this) + screenInfo
 
         CoroutineScope(Dispatchers.IO).launch {
-            val webContext = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
-            val finalSys = if (webContext.isNotEmpty()) "$sys\n\n$webContext" else sys
+            val webCtx = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
+            val finalSys = if (webCtx.isNotEmpty()) "$sys\n\n$webCtx" else sys
             var ans: String? = null
 
-            if (gKey.isNotEmpty()) {
+            val candidateModels = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash")
+            val gHost = "generativelanguage." + "googleapis.com"
+            val chatUrl = if (gKey.startsWith("AIza")) "https://$gHost/v1beta/openai/chat/completions?key=$gKey" else "https://$gHost/v1beta/openai/chat/completions"
+
+            for (m in candidateModels) {
                 try {
-                    val gHost = "generativelanguage." + "googleapis.com"
-                    val chatUrl = if (gKey.startsWith("AIza")) "https://$gHost/v1beta/openai/chat/completions?key=$gKey" else "https://$gHost/v1beta/openai/chat/completions"
                     val msgs = JSONArray()
                         .put(JSONObject().put("role", "system").put("content", finalSys))
                         .put(JSONObject().put("role", "user").put("content", prompt))
                     val reqB = Request.Builder()
                         .url(chatUrl)
-                        .post(JSONObject().put("model", "gemini-2.5-flash").put("messages", msgs).toString().toRequestBody("application/json".toMediaType()))
+                        .post(JSONObject().put("model", m).put("messages", msgs).toString().toRequestBody("application/json".toMediaType()))
                     if (!gKey.startsWith("AIza")) reqB.addHeader("Authorization", "Bearer $gKey")
                     client.newCall(reqB.build()).execute().use { r ->
                         if (r.isSuccessful) {
                             ans = JSONObject(r.body?.string() ?: "").getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
                         }
                     }
+                    if (ans != null) break
                 } catch (_: Exception) {}
-            }
-
-            if (ans == null && rgKey.isNotEmpty()) {
-                val rgHost = "rgrouter" + ".ru"
-                val url = "https://$rgHost/v1/chat/completions"
-                for (i in models.indices) {
-                    val m = models[(start + i) % models.size]
-                    try {
-                        val msgs = JSONArray()
-                            .put(JSONObject().put("role", "system").put("content", finalSys))
-                            .put(JSONObject().put("role", "user").put("content", prompt))
-                        val req = Request.Builder()
-                            .url(url)
-                            .addHeader("Authorization", "Bearer $rgKey")
-                            .post(JSONObject().put("model", m).put("messages", msgs).toString().toRequestBody("application/json".toMediaType()))
-                            .build()
-                        client.newCall(req).execute().use { r ->
-                            if (r.isSuccessful) {
-                                ans = JSONObject(r.body?.string() ?: "").getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-                            }
-                        }
-                        if (ans != null) break
-                    } catch (_: Exception) {}
-                }
             }
 
             withContext(Dispatchers.Main) {
                 if (ans != null) {
                     val raw = ans!!
                     Regex("\\[TAP:\\s*(\\d+)\\s*,\\s*(\\d+)\\]").find(raw)?.let { m ->
-                        val tx = m.groupValues[1].toFloatOrNull()
-                        val ty = m.groupValues[2].toFloatOrNull()
-                        if (tx != null && ty != null) TwixAccessibilityService.instance?.clickAt(tx, ty)
+                        TwixAccessibilityService.instance?.clickAt(m.groupValues[1].toFloat(), m.groupValues[2].toFloat())
                     }
                     Regex("\\[SWIPE:\\s*([^\\]]+)\\]").find(raw)?.let { m ->
                         TwixAccessibilityService.instance?.swipeDirection(m.groupValues[1].trim())
@@ -306,45 +255,39 @@ class OverlayService : Service() {
                     if (raw.contains("[BACK]")) TwixAccessibilityService.instance?.goBack()
                     if (raw.contains("[HOME]")) TwixAccessibilityService.instance?.goHome()
 
-                    val noCmd = raw
-                        .replace(Regex("\\[TAP:[^\\]]+\\]"), "")
-                        .replace(Regex("\\[SWIPE:[^\\]]+\\]"), "")
-                        .replace("[BACK]", "")
-                        .replace("[HOME]", "")
-                        .trim()
+                    val noCmd = raw.replace(Regex("\\[(TAP|SWIPE):[^\\]]+\\]|\\[BACK\\]|\\[HOME\\]"), "").trim()
                     VaultManager.autoUpsertNode(this@OverlayService, noCmd)
                     val replyClean = VaultManager.cleanReply(noCmd)
                     Toast.makeText(this@OverlayService, replyClean, Toast.LENGTH_LONG).show()
                     speakText(replyClean)
                 } else {
-                    speakText("Не удалось связаться с моделью.")
+                    speakText("Не удалось связаться с Gemini.")
                 }
             }
         }
     }
+
     private fun createFloatingPortal() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         portalView = PixelPortalView(this)
         pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2800
+            duration = 2400
             repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.RESTART
             interpolator = LinearInterpolator()
             addUpdateListener { portalView.phase = it.animatedValue as Float; portalView.invalidate() }
             start()
         }
         val params = WindowManager.LayoutParams(
-            168, 168, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            156, 156, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START; x = 100; y = 300 }
 
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapUp(e: MotionEvent): Boolean {
                 if (!activeQueryMode) {
-                    Toast.makeText(this@OverlayService, "● ЗАПИСЬ...", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@OverlayService, "● Слушаю...", Toast.LENGTH_SHORT).show()
                     startSingleListening()
                 } else {
-                    Toast.makeText(this@OverlayService, "■ ОТМЕНА ЗАПИСИ", Toast.LENGTH_SHORT).show()
                     stopListening()
                 }
                 return true
@@ -377,68 +320,35 @@ class OverlayService : Service() {
         if (::portalView.isInitialized) windowManager.removeView(portalView)
     }
 
+    // GPU-ускоренный 60 FPS портал без BlurMaskFilter
     class PixelPortalView(context: Context) : View(context) {
         var phase = 0f
         var isListening = false
-
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-        }
-        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
 
-        init {
-            setLayerType(LAYER_TYPE_SOFTWARE, null)
-        }
+        init { setLayerType(LAYER_TYPE_HARDWARE, null) }
 
         override fun onDraw(canvas: Canvas) {
-            val cx = width / 2f
-            val cy = height / 2f
-            val maxR = minOf(cx, cy) - 6f
+            val cx = width / 2f; val cy = height / 2f; val r = minOf(cx, cy) - 4f
+            glowPaint.shader = RadialGradient(cx, cy, r, if (isListening) Color.parseColor("#8809BBC8") else Color.parseColor("#66405FFA"), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            canvas.drawCircle(cx, cy, r, glowPaint)
 
-            bgPaint.color = Color.parseColor("#07080C")
-            bgPaint.maskFilter = null
-            canvas.drawCircle(cx, cy, maxR, bgPaint)
+            bgPaint.color = Color.parseColor("#07240F")
+            canvas.drawCircle(cx, cy, r * 0.78f, bgPaint)
 
-            val speed = if (isListening) 2.5f else 1f
-            val angleBase = phase * 360f * speed
-
-            val colors = intArrayOf(
-                Color.parseColor("#38BDF8"),
-                Color.parseColor("#F43F5E"),
-                Color.parseColor("#A3E635"),
-                Color.parseColor("#FB923C"),
-                Color.parseColor("#C084FC")
-            )
-
-            for (i in colors.indices) {
-                arcPaint.color = colors[i]
-                arcPaint.strokeWidth = if (isListening) 4.5f else 3f
-                arcPaint.alpha = if (isListening) 230 else 175
-                arcPaint.maskFilter = BlurMaskFilter(if (isListening) 8f else 5f, BlurMaskFilter.Blur.NORMAL)
-
-                val inset = 12f + i * 7f
-                val rect = RectF(cx - maxR + inset, cy - maxR + inset, cx + maxR - inset, cy + maxR - inset)
-                val startAngle = angleBase * (if (i % 2 == 0) 1f else -1.3f) + i * 72f
-                val sweep = 110f + (phase * 50f)
-                canvas.drawArc(rect, startAngle, sweep, false, arcPaint)
-            }
+            arcPaint.strokeWidth = if (isListening) 5f else 3.5f
+            arcPaint.color = if (isListening) Color.parseColor("#D9FCED") else Color.parseColor("#09BBC8")
+            val rect = RectF(cx - r * 0.68f, cy - r * 0.68f, cx + r * 0.68f, cy + r * 0.68f)
+            canvas.drawArc(rect, phase * 360f, 135f, false, arcPaint)
+            arcPaint.color = Color.parseColor("#405FFA")
+            canvas.drawArc(rect, -phase * 360f + 180f, 110f, false, arcPaint)
 
             val pulse = 0.85f + 0.15f * sin(phase * Math.PI * 2).toFloat()
-            corePaint.color = if (isListening) Color.parseColor("#67E8F9") else Color.parseColor("#38BDF8")
-            corePaint.maskFilter = BlurMaskFilter(if (isListening) 16f else 10f, BlurMaskFilter.Blur.NORMAL)
-            canvas.drawCircle(cx, cy + maxR * 0.25f, maxR * 0.24f * pulse, corePaint)
-
-            corePaint.color = Color.parseColor("#E0F2FE")
-            corePaint.maskFilter = null
-            canvas.drawCircle(cx, cy + maxR * 0.25f, maxR * 0.14f * pulse, corePaint)
-
-            arcPaint.color = if (isListening) Color.parseColor("#4ADE80") else Color.parseColor("#38BDF8")
-            arcPaint.strokeWidth = if (isListening) 3.5f else 2f
-            arcPaint.alpha = 200
-            arcPaint.maskFilter = BlurMaskFilter(4f, BlurMaskFilter.Blur.OUTER)
-            canvas.drawCircle(cx, cy, maxR - 2f, arcPaint)
+            bgPaint.color = if (isListening) Color.parseColor("#09BBC8") else Color.parseColor("#D9FCED")
+            canvas.drawCircle(cx, cy, r * 0.24f * pulse, bgPaint)
         }
     }
 }
+
