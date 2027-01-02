@@ -418,21 +418,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun getBaseUrl(provIdx: Int, key: String): String {
-        return when {
-            provIdx == 0 && key.startsWith("AQ.") ->
-                "https://aiplatform.googleapis.com" + "/v1beta1/publishers/google/models"
-            provIdx == 0 ->
-                "https://generativelanguage.googleapis.com" + "/v1beta/openai"
-            provIdx == 1 ->
-                "https://rgrouter.ru" + "/v1"
-            provIdx == 2 ->
-                "https://openrouter.ai" + "/api/v1"
-            else ->
-                "https://api.groq.com" + "/openai/v1"
+        private fun getBaseUrl(provIdx: Int, key: String): String {
+        val gHost = "generativelanguage." + "googleapis.com"
+        val rgHost = "rgrouter" + ".ru"
+        val orHost = "openrouter" + ".ai"
+        val grHost = "api.groq" + ".com"
+        return when (provIdx) {
+            0 -> "https://$gHost/v1beta/openai"
+            1 -> "https://$rgHost/v1"
+            2 -> "https://$orHost/api/v1"
+            else -> "https://$grHost/openai/v1"
         }
-    }
-    private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
+        }
+            private fun fetchModelsFromApi(prefs: SharedPreferences, silent: Boolean = false) {
         val provIdx = prefs.getInt("provider_idx", 0)
         val key = getKeyForProvider(prefs, provIdx)
 
@@ -443,26 +441,20 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (provIdx == 0 && key.startsWith("AQ.")) {
+        if (provIdx == 0) {
             loadedModels.clear()
-            loadedModels.addAll(listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"))
+            loadedModels.addAll(listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-2.0-flash-lite"))
             modelAdapter.notifyDataSetChanged()
             val savedModel = prefs.getString("selected_model_0", "")
-            val selIdx = loadedModels.indexOf(savedModel).coerceAtLeast(0)
-            modelSpinner.setSelection(selIdx)
-            if (!silent) Toast.makeText(this, "Готово: Vertex AI Express (Gemini)", Toast.LENGTH_SHORT).show()
+            modelSpinner.setSelection(loadedModels.indexOf(savedModel).coerceAtLeast(0))
+            if (!silent) Toast.makeText(this, "Готово: Google Gemini подключен", Toast.LENGTH_SHORT).show()
             return
         }
 
         val baseUrl = getBaseUrl(provIdx, key)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val req = if (provIdx == 0 && key.startsWith("AIza")) {
-                    val modelsUrl = "https://generativelanguage.googleapis.com" + "/v1beta/models?key=$key"
-                    Request.Builder().url(modelsUrl).build()
-                } else {
-                    Request.Builder().url("$baseUrl/models").addHeader("Authorization", "Bearer $key").build()
-                }
+                val req = Request.Builder().url("$baseUrl/models").addHeader("Authorization", "Bearer $key").build()
                 client.newCall(req).execute().use { r ->
                     val bodyStr = r.body?.string()?.trim() ?: ""
                     if (r.isSuccessful) {
@@ -474,69 +466,25 @@ class MainActivity : AppCompatActivity() {
                             val id = (item?.optString("id")?.ifEmpty { item.optString("name") } ?: arr.optString(i)).removePrefix("models/")
                             if (id.isNotEmpty()) list.add(id)
                         }
-
                         withContext(Dispatchers.Main) {
                             loadedModels.clear()
                             if (list.isEmpty()) loadedModels.add("Нет доступных моделей") else loadedModels.addAll(list)
                             modelAdapter.notifyDataSetChanged()
                             val savedModel = prefs.getString("selected_model_$provIdx", "")
-                            val selIdx = loadedModels.indexOf(savedModel).coerceAtLeast(0)
-                            if (loadedModels.isNotEmpty()) modelSpinner.setSelection(selIdx)
+                            if (loadedModels.isNotEmpty()) modelSpinner.setSelection(loadedModels.indexOf(savedModel).coerceAtLeast(0))
                             if (!silent) Toast.makeText(this@MainActivity, "Загружено моделей: ${list.size}", Toast.LENGTH_SHORT).show()
                         }
                     } else if (!silent) {
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(this@MainActivity, "Код ${r.code}: ${bodyStr.take(120)}", Toast.LENGTH_LONG).show()
-                        }
+                        withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Код ${r.code}: ${bodyStr.take(120)}", Toast.LENGTH_LONG).show() }
                     }
                 }
             } catch (e: Exception) {
-                if (!silent) withContext(Dispatchers.Main) {
-                    Toast.makeText(this@MainActivity, "Сеть: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+                if (!silent) withContext(Dispatchers.Main) { Toast.makeText(this@MainActivity, "Сеть: ${e.message}", Toast.LENGTH_LONG).show() }
             }
         }
     }
-    private fun askTwix(prompt: String, prefs: SharedPreferences) {
-        val provIdx = prefs.getInt("provider_idx", 0)
-        val key = getKeyForProvider(prefs, provIdx)
-        if (key.isBlank()) {
-            Toast.makeText(this, "Введи API-ключ для этого провайдера в Настройках", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val model = (modelSpinner.selectedItem as? String)?.takeIf { it.isNotBlank() }
-            ?: prefs.getString("selected_model_$provIdx", "")
-            ?: ""
-        if (model.isBlank() || model.startsWith("Введи") || model.startsWith("Нет")) {
-            Toast.makeText(this, "Нет активной модели по ключу", Toast.LENGTH_SHORT).show()
-            return
-        }
-        prefs.edit().putString("selected_model_$provIdx", model).apply()
-
-        val session = ChatStore.getChats(this).find { it.id == currentChatId }
-        val proj = if (session?.projectId != null) ChatStore.getProjects(this).find { it.id == session.projectId } else null
-        val pBlock = if (proj != null) "\nПРОЕКТ (${proj.name}):\n${proj.rules}\n" + proj.files.joinToString("\n") { "=== ${it.name} ===\n${it.content}" } + ChatStore.getProjectSharedHistory(this, proj.id, currentChatId) else ""
-        val sys = VaultManager.systemPrompt + "\n" + VaultManager.readMemoryCompact(this) + pBlock
-
-        val imgsB64 = pendingImagesB64.toList()
-        val imgsPaths = pendingImagePaths.toList()
-        val filesTxt = pendingFileTexts.joinToString("\n\n")
-        val docsSnapshot = pendingDocs.toList()
-        clearAttachment()
-
-        val loaderView = PulseLoaderView(this).apply { layoutParams = LinearLayout.LayoutParams(-1, 84) }
-        val streamTv = TextView(this).apply { setTextColor(colFrozen); textSize = 15f; setLineSpacing(6f, 1f); setPadding(0, 10, 24, 14); visibility = View.GONE }
-        messagesBox.addView(loaderView)
-        messagesBox.addView(streamTv)
-        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
-
-        val isVertex = provIdx == 0 && key.startsWith("AQ.")
         val baseUrl = getBaseUrl(provIdx, key)
-        val chatUrl = when {
-            isVertex -> "$baseUrl/$model:streamGenerateContent?alt=sse&key=$key"
-            provIdx == 0 && key.startsWith("AIza") -> "$baseUrl/chat/completions?key=$key"
-            else -> "$baseUrl/chat/completions"
-        }
+        val chatUrl = if (provIdx == 0 && key.startsWith("AIza")) "$baseUrl/chat/completions?key=$key" else "$baseUrl/chat/completions"
 
         CoroutineScope(Dispatchers.IO).launch {
             val webCtx = if (WebSearch.needsSearch(prompt)) WebSearch.search(prompt) else ""
@@ -545,48 +493,26 @@ class MainActivity : AppCompatActivity() {
             var errText = ""
 
             try {
-                val payload = if (isVertex) {
-                    val contents = JSONArray()
-                    val hist = session?.messages ?: JSONArray()
-                    for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
-                        val item = hist.getJSONObject(h)
-                        val role = if (item.getString("role") == "assistant") "model" else "user"
-                        contents.put(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", item.getString("text")))))
+                val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", finalSys))
+                val hist = session?.messages ?: JSONArray()
+                for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
+                    val item = hist.getJSONObject(h)
+                    val cleanH = item.getString("text").replace("\u0000", "")
+                    if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
+                }
+                val fullPrompt = if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt
+                val uContent: Any = if (imgsB64.isNotEmpty()) {
+                    JSONArray().put(JSONObject().put("type", "text").put("text", fullPrompt)).apply {
+                        for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))
                     }
-                    val uParts = JSONArray().put(JSONObject().put("text", if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt))
-                    for (b64 in imgsB64) uParts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64)))
-                    contents.put(JSONObject().put("role", "user").put("parts", uParts))
+                } else fullPrompt
 
-                    JSONObject()
-                        .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", finalSys))))
-                        .put("contents", contents)
-                        .put("generationConfig", JSONObject().put("maxOutputTokens", 8192))
-                } else {
-                    val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", finalSys))
-                    val hist = session?.messages ?: JSONArray()
-                    for (h in (hist.length() - 7).coerceAtLeast(0) until hist.length() - 1) {
-                        val item = hist.getJSONObject(h)
-                        val cleanH = item.getString("text").replace("\u0000", "")
-                        if (cleanH.isNotBlank()) msgs.put(JSONObject().put("role", item.getString("role")).put("content", cleanH))
-                    }
-                    val fullPrompt = if (filesTxt.isNotEmpty()) "$prompt\n\n$filesTxt" else prompt
-                    val uContent: Any = if (imgsB64.isNotEmpty()) {
-                        JSONArray().put(JSONObject().put("type", "text").put("text", fullPrompt)).apply {
-                            for (b64 in imgsB64) put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))
-                        }
-                    } else fullPrompt
-                    msgs.put(JSONObject().put("role", "user").put("content", uContent))
-                    JSONObject().put("model", model).put("messages", msgs).put("stream", true).put("max_tokens", 8192).apply {
-                        if (!useReasoning) put("reasoning_effort", "none")
-                    }
+                val payload = JSONObject().put("model", model).put("messages", msgs.put(JSONObject().put("role", "user").put("content", uContent))).put("stream", true).put("max_tokens", 8192).apply {
+                    if (!useReasoning && provIdx != 0) put("reasoning_effort", "none")
                 }
 
                 val reqB = Request.Builder().url(chatUrl).post(payload.toString().toRequestBody("application/json".toMediaType()))
-                if (isVertex) {
-                    reqB.addHeader("x-goog-api-key", key)
-                } else if (!key.startsWith("AIza")) {
-                    reqB.addHeader("Authorization", "Bearer $key")
-                }
+                if (!(provIdx == 0 && key.startsWith("AIza"))) reqB.addHeader("Authorization", "Bearer $key")
 
                 client.newCall(reqB.build()).execute().use { r ->
                     if (!r.isSuccessful) {
@@ -601,19 +527,12 @@ class MainActivity : AppCompatActivity() {
                             if (dataStr == "[DONE]") break
                             try {
                                 val json = JSONObject(dataStr)
-                                val delta = if (isVertex) {
-                                    json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text", "") ?: ""
-                                } else {
-                                    json.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").optString("content", "")
-                                }
+                                val delta = json.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").optString("content", "")
                                 if (delta.isNotEmpty()) {
                                     fullAcc.append(delta)
                                     val previewNow = ArtifactPreview.stripTagsAndCode(VaultManager.cleanReply(fullAcc.toString()))
                                     withContext(Dispatchers.Main) {
-                                        if (loaderView.visibility == View.VISIBLE) {
-                                            loaderView.visibility = View.GONE
-                                            streamTv.visibility = View.VISIBLE
-                                        }
+                                        if (loaderView.visibility == View.VISIBLE) { loaderView.visibility = View.GONE; streamTv.visibility = View.VISIBLE }
                                         streamTv.text = previewNow.ifEmpty { "Генерирую..." }
                                         chatScroll.fullScroll(View.FOCUS_DOWN)
                                     }
@@ -626,22 +545,6 @@ class MainActivity : AppCompatActivity() {
                 errText = "Сеть: ${e.message}"
             }
 
-            withContext(Dispatchers.Main) {
-                messagesBox.removeView(loaderView)
-                messagesBox.removeView(streamTv)
-                val finalAns = fullAcc.toString()
-                if (finalAns.isNotEmpty()) {
-                    ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", finalAns)
-                    loadChat(currentChatId, prefs)
-                    val saved = VaultManager.autoUpsertNode(this@MainActivity, finalAns, imgsPaths, docsSnapshot)
-                    if (saved != null) Toast.makeText(this@MainActivity, saved, Toast.LENGTH_SHORT).show()
-                } else {
-                    ChatStore.appendMessage(this@MainActivity, currentChatId, "assistant", errText.ifEmpty { "Пустой ответ от модели." })
-                    loadChat(currentChatId, prefs)
-                }
-            }
-        }
-    }
     private fun buildObs() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; background = glassBox(colGlass, colSapphire, 26f); setPadding(12, 12, 12, 12)
         graphView = GraphView(this@MainActivity).apply { layoutParams = LinearLayout.LayoutParams(-1, -1) }
